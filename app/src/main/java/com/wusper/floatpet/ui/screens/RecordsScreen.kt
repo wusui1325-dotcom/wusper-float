@@ -254,8 +254,8 @@ private fun RecordGridCard(
     val thumb = remember(record.path, record.mediaType) {
         MediaStorageHelper.loadThumbnail(record.path, record.mediaType, maxSize = 260)?.asImageBitmap()
     }
-    val timeLabel = remember(record.timestamp) {
-        SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(record.timestamp))
+    val timeLabel = remember(record.createdAt) {
+        SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(record.createdAt))
     }
 
     MonoCard(
