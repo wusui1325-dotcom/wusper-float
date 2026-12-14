@@ -1,0 +1,4 @@
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keep class com.wusper.floatpet.model.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn androidx.media3.**

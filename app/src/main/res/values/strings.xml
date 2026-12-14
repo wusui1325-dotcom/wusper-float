@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Wusper Float</string>
+    <string name="accessibility_service_label">Wusper Float 場景觸發增強</string>
+    <string name="accessibility_service_description">可選增強服務：僅用於偵測目前開啟的應用程式套件名稱，供內置邏輯引擎觸發桌寵行為，不收集或上傳任何螢幕文字或個人資料。</string>
+</resources>

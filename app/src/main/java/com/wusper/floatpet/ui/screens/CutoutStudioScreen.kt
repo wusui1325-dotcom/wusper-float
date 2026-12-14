@@ -1,0 +1,669 @@
+package com.wusper.floatpet.ui.screens
+
+import android.graphics.Bitmap
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Contrast
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material.icons.rounded.Redo
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.wusper.floatpet.data.FloatRepository
+import com.wusper.floatpet.data.MediaStorageHelper
+import com.wusper.floatpet.engine.CutoutProcessor
+import com.wusper.floatpet.model.MediaType
+import com.wusper.floatpet.model.PetConfig
+import com.wusper.floatpet.model.ResolutionPreset
+import com.wusper.floatpet.service.PetOverlayService
+import com.wusper.floatpet.ui.components.CheckerboardBackground
+import com.wusper.floatpet.ui.components.MonoCard
+import com.wusper.floatpet.ui.components.MonoIconButton
+import com.wusper.floatpet.ui.components.MonoPillButton
+import com.wusper.floatpet.ui.components.MonoSectionHeader
+import com.wusper.floatpet.ui.components.MonoSegmentedBar
+import com.wusper.floatpet.ui.components.MonoSlider
+import com.wusper.floatpet.ui.components.SegmentOption
+import com.wusper.floatpet.ui.theme.LocalWusperPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+private enum class CutoutTool { KEEP, ERASE, PAN }
+private enum class BackdropMode { CHECKER, BLACK, WHITE, RUBYLITH }
+
+@Composable
+fun CutoutStudioScreen(
+    repository: FloatRepository,
+    isExpanded: Boolean,
+    targetPet: PetConfig?,
+    onClearTargetPet: () -> Unit,
+    onSavedToPet: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val p = LocalWusperPalette.current
+
+    var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var maskData by remember { mutableStateOf<FloatArray?>(null) }
+    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    val undoStack = remember { mutableStateListOf<FloatArray>() }
+    val redoStack = remember { mutableStateListOf<FloatArray>() }
+
+    var tool by remember { mutableStateOf(CutoutTool.ERASE) }
+    var backdrop by remember { mutableStateOf(BackdropMode.CHECKER) }
+    var brushSizePx by remember { mutableFloatStateOf(28f) }
+    var brushHardness by remember { mutableFloatStateOf(0.7f) }
+    var featherRadius by remember { mutableIntStateOf(2) }
+    var edgeThreshold by remember { mutableFloatStateOf(0.5f) }
+    var isProcessing by remember { mutableStateOf(false) }
+    var statusBadge by remember { mutableStateOf("") }
+
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var brushCursor by remember { mutableStateOf<Offset?>(null) }
+
+    fun rebuildPreview(
+        src: Bitmap? = sourceBitmap,
+        mask: FloatArray? = maskData,
+        feather: Int = featherRadius,
+        threshold: Float = edgeThreshold,
+        mode: BackdropMode = backdrop,
+    ) {
+        if (src == null || mask == null) return
+        scope.launch(Dispatchers.Default) {
+            val composed = CutoutProcessor.composeOutput(
+                source = src,
+                rawMask = mask,
+                featherRadius = feather,
+                edgeThreshold = threshold,
+                showRedOverlay = mode == BackdropMode.RUBYLITH,
+            )
+            withContext(Dispatchers.Main) {
+                previewBitmap = composed
+            }
+        }
+    }
+
+    fun loadBitmapForEditing(bmp: Bitmap) {
+        undoStack.clear()
+        redoStack.clear()
+        zoomScale = 1f
+        panOffset = Offset.Zero
+        sourceBitmap = bmp
+        val fullMask = FloatArray(bmp.width * bmp.height) { 1f }
+        maskData = fullMask
+        statusBadge = "${bmp.width}×${bmp.height}"
+        rebuildPreview(bmp, fullMask)
+    }
+
+    // Load target pet's image if opened from PetDetail
+    LaunchedEffect(targetPet?.id) {
+        if (targetPet != null && targetPet.mediaType == MediaType.IMAGE && targetPet.mediaPath.isNotBlank()) {
+            val bmp = withContext(Dispatchers.IO) {
+                MediaStorageHelper.decodeBitmapForResolution(targetPet.mediaPath, ResolutionPreset.P1080)
+            }
+            if (bmp != null) loadBitmapForEditing(bmp)
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val imported = MediaStorageHelper.importMediaFromUri(context, uri)
+                if (imported != null) {
+                    val bmp = withContext(Dispatchers.IO) {
+                        MediaStorageHelper.decodeBitmapForResolution(imported.localPath, ResolutionPreset.P1080)
+                    }
+                    if (bmp != null) loadBitmapForEditing(bmp)
+                }
+            }
+        }
+    }
+
+    val runAutoSegment: () -> Unit = {
+        val src = sourceBitmap
+        if (src != null && !isProcessing) {
+            isProcessing = true
+            scope.launch {
+                maskData?.let { undoStack.add(it.copyOf()) }
+                redoStack.clear()
+                val res = CutoutProcessor.autoSegment(src)
+                maskData = res.mask
+                statusBadge = if (res.usedMlKit) "AI 主體模型完成" else "本地邊緣模型完成"
+                isProcessing = false
+                rebuildPreview(src, res.mask)
+            }
+        }
+    }
+
+    val saveAsPet: (Boolean) -> Unit = { applyToTarget ->
+        val src = sourceBitmap
+        val mask = maskData
+        if (src != null && mask != null && !isProcessing) {
+            isProcessing = true
+            scope.launch {
+                val finalPng = withContext(Dispatchers.Default) {
+                    CutoutProcessor.composeOutput(
+                        source = src,
+                        rawMask = mask,
+                        featherRadius = featherRadius,
+                        edgeThreshold = edgeThreshold,
+                        showRedOverlay = false,
+                    )
+                }
+                val savedPath = MediaStorageHelper.saveCutoutBitmap(context, finalPng)
+                isProcessing = false
+                if (savedPath != null) {
+                    if (applyToTarget && targetPet != null) {
+                        repository.updatePet(targetPet.id) {
+                            it.copy(mediaPath = savedPath, mediaType = MediaType.IMAGE)
+                        }
+                        PetOverlayService.sync(context)
+                        Toast.makeText(context, "已套用至 ${targetPet.name}", Toast.LENGTH_SHORT).show()
+                        onClearTargetPet()
+                    } else {
+                        val newPet = PetConfig(
+                            name = "摳圖桌寵 ${repository.pets.value.size + 1}",
+                            mediaPath = savedPath,
+                            mediaType = MediaType.IMAGE,
+                            enabled = false,
+                        )
+                        repository.upsertPet(newPet)
+                        Toast.makeText(context, "已建立新透明桌寵", Toast.LENGTH_SHORT).show()
+                    }
+                    onSavedToPet()
+                }
+            }
+        }
+    }
+
+    val canvasSection: @Composable (Modifier) -> Unit = { mod ->
+        CutoutCanvasPane(
+            modifier = mod,
+            sourceBitmap = sourceBitmap,
+            previewBitmap = previewBitmap,
+            maskData = maskData,
+            tool = tool,
+            backdrop = backdrop,
+            brushSizePx = brushSizePx,
+            brushHardness = brushHardness,
+            zoomScale = zoomScale,
+            panOffset = panOffset,
+            brushCursor = brushCursor,
+            isProcessing = isProcessing,
+            statusBadge = statusBadge,
+            onPickImage = {
+                imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onPanZoom = { pan, zoom ->
+                zoomScale = (zoomScale * zoom).coerceIn(1f, 8f)
+                panOffset += pan
+            },
+            onStrokeStart = {
+                maskData?.let {
+                    if (undoStack.size >= 16) undoStack.removeAt(0)
+                    undoStack.add(it.copyOf())
+                    redoStack.clear()
+                }
+            },
+            onStrokePoint = { fromImg, toImg, cursorScreen ->
+                brushCursor = cursorScreen
+                val src = sourceBitmap ?: return@CutoutCanvasPane
+                val mask = maskData ?: return@CutoutCanvasPane
+                CutoutProcessor.applyBrushStroke(
+                    mask = mask,
+                    width = src.width,
+                    height = src.height,
+                    fromX = fromImg.x,
+                    fromY = fromImg.y,
+                    toX = toImg.x,
+                    toY = toImg.y,
+                    radiusPx = brushSizePx,
+                    hardness = brushHardness,
+                    erase = tool == CutoutTool.ERASE,
+                )
+                rebuildPreview(src, mask)
+            },
+            onStrokeEnd = { brushCursor = null },
+        )
+    }
+
+    val controlsSection: @Composable (Modifier) -> Unit = { mod ->
+        Column(
+            modifier = mod.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Top action bar: Pick + AI Auto-Cutout + Undo/Redo/Reset
+            MonoCard(modifier = Modifier.fillMaxWidth()) {
+                MonoSectionHeader(
+                    icon = Icons.Rounded.AutoFixHigh,
+                    title = "AI 摳圖與復原",
+                    helpText = "內置深度學習主體分割模型，一鍵分離人物、角色或物件；隨後可用畫筆精修邊緣並調節羽化。",
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MonoPillButton(
+                        icon = Icons.Rounded.Image,
+                        label = "選圖",
+                        onClick = {
+                            imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    MonoPillButton(
+                        icon = Icons.Rounded.AutoFixHigh,
+                        label = "AI 摳圖",
+                        primary = true,
+                        enabled = sourceBitmap != null && !isProcessing,
+                        onClick = runAutoSegment,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        MonoIconButton(
+                            icon = Icons.Rounded.Undo,
+                            contentDescription = "復原",
+                            enabled = undoStack.isNotEmpty(),
+                            onClick = {
+                                val prev = undoStack.removeAt(undoStack.lastIndex)
+                                maskData?.let { redoStack.add(it.copyOf()) }
+                                maskData = prev
+                                rebuildPreview(mask = prev)
+                            },
+                        )
+                        MonoIconButton(
+                            icon = Icons.Rounded.Redo,
+                            contentDescription = "重做",
+                            enabled = redoStack.isNotEmpty(),
+                            onClick = {
+                                val next = redoStack.removeAt(redoStack.lastIndex)
+                                maskData?.let { undoStack.add(it.copyOf()) }
+                                maskData = next
+                                rebuildPreview(mask = next)
+                            },
+                        )
+                        MonoIconButton(
+                            icon = Icons.Rounded.RestartAlt,
+                            contentDescription = "重設縮放",
+                            onClick = {
+                                zoomScale = 1f
+                                panOffset = Offset.Zero
+                            },
+                        )
+                    }
+
+                    // Backdrop toggle
+                    MonoIconButton(
+                        icon = Icons.Rounded.Layers,
+                        contentDescription = "切換背景預覽",
+                        onClick = {
+                            val entries = BackdropMode.entries
+                            backdrop = entries[(backdrop.ordinal + 1) % entries.size]
+                            rebuildPreview(mode = backdrop)
+                        },
+                    )
+                }
+            }
+
+            // Brush & Feather parameters
+            MonoCard(modifier = Modifier.fillMaxWidth()) {
+                MonoSegmentedBar(
+                    options = listOf(
+                        SegmentOption(CutoutTool.KEEP, "保留", Icons.Rounded.Brush),
+                        SegmentOption(CutoutTool.ERASE, "擦除", Icons.Rounded.CleaningServices),
+                        SegmentOption(CutoutTool.PAN, "縮放", Icons.Rounded.PanTool),
+                    ),
+                    selected = tool,
+                    onSelect = { tool = it },
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                MonoSectionHeader(
+                    icon = Icons.Rounded.Brush,
+                    title = "畫筆大小 ${brushSizePx.roundToInt()}px",
+                )
+                MonoSlider(
+                    value = brushSizePx,
+                    onValueChange = { brushSizePx = it },
+                    valueRange = 4f..120f,
+                )
+
+                MonoSectionHeader(
+                    icon = Icons.Rounded.Tune,
+                    title = "畫筆硬度 ${(brushHardness * 100).roundToInt()}%",
+                    helpText = "硬度越低筆觸邊緣越柔和，適合修飾毛髮或半透明過渡區域。",
+                )
+                MonoSlider(
+                    value = brushHardness,
+                    onValueChange = { brushHardness = it },
+                    valueRange = 0f..1f,
+                )
+
+                MonoSectionHeader(
+                    icon = Icons.Rounded.BlurOn,
+                    title = "羽化半徑 ${featherRadius}px",
+                    helpText = "對透明遮罩邊緣套用高斯柔化羽化，消除鋸齒與白邊。",
+                )
+                MonoSlider(
+                    value = featherRadius.toFloat(),
+                    onValueChange = {
+                        featherRadius = it.roundToInt()
+                        rebuildPreview(feather = featherRadius)
+                    },
+                    valueRange = 0f..30f,
+                )
+
+                MonoSectionHeader(
+                    icon = Icons.Rounded.Contrast,
+                    title = "邊緣閾值 ${(edgeThreshold * 100).roundToInt()}%",
+                    helpText = "微調主體邊緣的收縮與擴張，向左保留更多細節，向右收緊邊緣去除雜邊。",
+                )
+                MonoSlider(
+                    value = edgeThreshold,
+                    onValueChange = {
+                        edgeThreshold = it
+                        rebuildPreview(threshold = edgeThreshold)
+                    },
+                    valueRange = 0.1f..0.9f,
+                )
+            }
+
+            // Export buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (targetPet != null) {
+                    MonoPillButton(
+                        icon = Icons.Rounded.Save,
+                        label = "套用至桌寵",
+                        primary = true,
+                        enabled = sourceBitmap != null && !isProcessing,
+                        onClick = { saveAsPet(true) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                MonoPillButton(
+                    icon = Icons.Rounded.Save,
+                    label = "存為新桌寵",
+                    primary = targetPet == null,
+                    enabled = sourceBitmap != null && !isProcessing,
+                    onClick = { saveAsPet(false) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(modifier = Modifier.height(92.dp))
+        }
+    }
+
+    if (isExpanded) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            canvasSection(Modifier.weight(0.58f).fillMaxHeight())
+            controlsSection(Modifier.weight(0.42f).fillMaxHeight())
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            canvasSection(Modifier.fillMaxWidth().height(290.dp))
+            controlsSection(Modifier.fillMaxWidth().weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun CutoutCanvasPane(
+    modifier: Modifier,
+    sourceBitmap: Bitmap?,
+    previewBitmap: Bitmap?,
+    maskData: FloatArray?,
+    tool: CutoutTool,
+    backdrop: BackdropMode,
+    brushSizePx: Float,
+    brushHardness: Float,
+    zoomScale: Float,
+    panOffset: Offset,
+    brushCursor: Offset?,
+    isProcessing: Boolean,
+    statusBadge: String,
+    onPickImage: () -> Unit,
+    onPanZoom: (Offset, Float) -> Unit,
+    onStrokeStart: () -> Unit,
+    onStrokePoint: (Offset, Offset, Offset) -> Unit,
+    onStrokeEnd: () -> Unit,
+) {
+    val p = LocalWusperPalette.current
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+
+    fun screenToImage(screenPt: Offset, bmp: Bitmap): Offset? {
+        if (boxSize.width <= 0 || boxSize.height <= 0) return null
+        val cx = boxSize.width / 2f
+        val cy = boxSize.height / 2f
+        // Undo graphicsLayer translation + scale around center
+        val unscaledX = (screenPt.x - cx - panOffset.x) / zoomScale + cx
+        val unscaledY = (screenPt.y - cy - panOffset.y) / zoomScale + cy
+
+        val fitScale = min(boxSize.width.toFloat() / bmp.width, boxSize.height.toFloat() / bmp.height)
+        val drawnW = bmp.width * fitScale
+        val drawnH = bmp.height * fitScale
+        val left = (boxSize.width - drawnW) / 2f
+        val top = (boxSize.height - drawnH) / 2f
+
+        val ix = (unscaledX - left) / fitScale
+        val iy = (unscaledY - top) / fitScale
+        return Offset(ix.coerceIn(0f, bmp.width - 1f), iy.coerceIn(0f, bmp.height - 1f))
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(20.dp))
+            .border(1.dp, p.line, RoundedCornerShape(20.dp))
+            .onSizeChanged { boxSize = it },
+        contentAlignment = Alignment.Center,
+    ) {
+        when (backdrop) {
+            BackdropMode.CHECKER -> CheckerboardBackground(modifier = Modifier.fillMaxSize(), cellSizeDp = 10f)
+            BackdropMode.BLACK -> Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0B0B0C)))
+            BackdropMode.WHITE -> Box(modifier = Modifier.fillMaxSize().background(Color.White))
+            BackdropMode.RUBYLITH -> Box(modifier = Modifier.fillMaxSize().background(Color(0xFF1C1C1E)))
+        }
+
+        val displayBmp = previewBitmap ?: sourceBitmap
+        if (displayBmp != null && sourceBitmap != null) {
+            val imgBitmap = remember(displayBmp) { displayBmp.asImageBitmap() }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(tool, sourceBitmap, zoomScale, panOffset, brushSizePx, brushHardness) {
+                        if (tool == CutoutTool.PAN) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                onPanZoom(pan, zoom)
+                            }
+                        } else {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val startImg = screenToImage(down.position, sourceBitmap)
+                                if (startImg != null) {
+                                    onStrokeStart()
+                                    onStrokePoint(startImg, startImg, down.position)
+                                    var prevImg = startImg
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull() ?: break
+                                        if (!change.pressed) {
+                                            onStrokeEnd()
+                                            break
+                                        }
+                                        val curImg = screenToImage(change.position, sourceBitmap)
+                                        if (curImg != null) {
+                                            onStrokePoint(prevImg, curImg, change.position)
+                                            prevImg = curImg
+                                        }
+                                        change.consume()
+                                    }
+                                }
+                            }
+                        }
+                    },
+            ) {
+                Image(
+                    bitmap = imgBitmap,
+                    contentDescription = "摳圖畫布",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(
+                            scaleX = zoomScale,
+                            scaleY = zoomScale,
+                            translationX = panOffset.x,
+                            translationY = panOffset.y,
+                        ),
+                )
+
+                // Live brush ring indicator
+                if (brushCursor != null && tool != CutoutTool.PAN && boxSize.width > 0) {
+                    val fitScale = min(boxSize.width.toFloat() / sourceBitmap.width, boxSize.height.toFloat() / sourceBitmap.height)
+                    val radiusOnScreen = brushSizePx * fitScale * zoomScale
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawCircle(
+                            color = Color.White,
+                            radius = radiusOnScreen,
+                            center = brushCursor,
+                            style = Stroke(width = 2.5f),
+                        )
+                        drawCircle(
+                            color = Color.Black,
+                            radius = (radiusOnScreen - 2f).coerceAtLeast(1f),
+                            center = brushCursor,
+                            style = Stroke(width = 1.2f),
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, tint = p.ink, modifier = Modifier.size(32.dp))
+                MonoPillButton(
+                    icon = Icons.Rounded.Image,
+                    label = "選擇圖片開始摳圖",
+                    primary = true,
+                    onClick = onPickImage,
+                )
+            }
+        }
+
+        // Status badge
+        if (statusBadge.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xDD0B0B0C))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(text = statusBadge, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+
+        if (isProcessing) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x660B0B0C)),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
+            }
+        }
+    }
+}

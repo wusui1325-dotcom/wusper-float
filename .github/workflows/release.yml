@@ -1,0 +1,112 @@
+name: Build and Release APK & AAB
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+      version_code:
+        description: 'Android versionCode'
+        required: true
+        default: '1'
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve version metadata
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+            VCODE="${{ inputs.version_code }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VNAME_TMP="${TAG#v}"
+            if [[ "$VNAME_TMP" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              MAJOR="${BASH_REMATCH[1]}"
+              MINOR="${BASH_REMATCH[2]}"
+              PATCH="${BASH_REMATCH[3]}"
+              VCODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+              if [ "$VCODE" -lt 1 ]; then VCODE=1; fi
+            else
+              VCODE="${GITHUB_RUN_NUMBER}"
+            fi
+          fi
+          VNAME="${TAG#v}"
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=${VNAME}" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=${VCODE}" >> "$GITHUB_ENV"
+          echo "Resolved TAG=${TAG} VERSION_NAME=${VNAME} VERSION_CODE=${VCODE}"
+
+      - name: Decode release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/wusper-float-release.jks"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/wusper-float-release.jks" >> "$GITHUB_ENV"
+
+      - name: Build and test signed release APK and AAB
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew testReleaseUnitTest assembleRelease bundleRelease --stacktrace
+
+      - name: Verify APK and AAB signatures and prepare artifacts
+        run: |
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          APK_OUT="wusper-float-${TAG}-release.apk"
+          cp "$APK_SRC" "$APK_OUT"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --print-certs "$APK_OUT"
+
+          AAB_SRC="app/build/outputs/bundle/release/app-release.aab"
+          AAB_OUT="wusper-float-${TAG}-release.aab"
+          cp "$AAB_SRC" "$AAB_OUT"
+          jarsigner -verify -certs "$AAB_OUT"
+
+          ls -lh "$APK_OUT" "$AAB_OUT"
+          echo "APK_OUT=${APK_OUT}" >> "$GITHUB_ENV"
+          echo "AAB_OUT=${AAB_OUT}" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Wusper Float ${{ env.TAG }}
+          body: |
+            ## Wusper Float ${{ env.TAG }}
+
+            - 現代黑白平面流線體 UI，極簡無冗字設計，每個操作具備獨立圖示與圓形問號說明
+            - 多桌寵獨立管理列表：支援圖片與影片桌寵、原生 / 1080p / 720p 解析度、影片無縫或間隔循環
+            - 完整懸浮控制：觸控穿透、穿透關閉時直接拖拽縮放、即時預覽透明度、全螢幕灰底精準調位縮放介面
+            - 內置 AI 主體摳圖模型（ML Kit Subject Segmentation + 本地備援演算法）與高精細度獨立摳圖工作室（保留/擦除畫筆、羽化半徑、邊緣閾值、縮放平移、復原/重做）
+            - 內置完整自動化邏輯引擎（觸發 → 條件 → 執行 + 全域變數系統），搭配無障礙服務支援前景應用觸發
+            - 響應式適配手機端（底部膠囊導覽）與平板端（側邊導覽列 + 雙欄主從介面）
+            - 包含正式簽名 APK 與 Android App Bundle (.aab)
+          files: |
+            ${{ env.APK_OUT }}
+            ${{ env.AAB_OUT }}
+          make_latest: true
