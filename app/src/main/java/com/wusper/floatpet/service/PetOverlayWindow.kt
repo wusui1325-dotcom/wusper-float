@@ -24,11 +24,13 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.wusper.floatpet.data.MediaStorageHelper
+import com.wusper.floatpet.engine.CutoutProcessor
 import com.wusper.floatpet.model.MediaType
 import com.wusper.floatpet.model.PetConfig
 import com.wusper.floatpet.model.ResolutionPreset
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 class PetOverlayWindow(
@@ -59,32 +61,46 @@ class PetOverlayWindow(
     private var loopDelayRunnable: Runnable? = null
 
     private var attached = false
-    private val layoutParams = buildLayoutParams(initialConfig)
+    private val layoutParams = buildLayoutParams(initialConfig, forceNotTouchable = false)
 
     private var currentMediaKey = ""
 
-    private fun buildFlags(touchPassthrough: Boolean): Int {
+    // Irregular non-rectangular hitbox support for transparent/cutout images:
+    // When hitBands is non-empty and touchPassthrough is false, the visual container
+    // is FLAG_NOT_TOUCHABLE (so transparent blank areas pass touches straight through),
+    // while lightweight invisible proxy strips cover ONLY the opaque silhouette bands.
+    private var hitBands: List<CutoutProcessor.NormalizedBand> = emptyList()
+    private var bitmapWidth: Int = 0
+    private var bitmapHeight: Int = 0
+    private val touchProxies = mutableListOf<Pair<View, WindowManager.LayoutParams>>()
+    private var sharedTouchListener: View.OnTouchListener? = null
+
+    private fun shouldUseIrregularHitbox(): Boolean =
+        config.mediaType == MediaType.IMAGE && hitBands.isNotEmpty() && !config.touchPassthrough
+
+    private fun resolveOverlayType(): Int = when {
+        useAccessibilityOverlay -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else -> @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+    }
+
+    private fun buildFlags(notTouchable: Boolean): Int {
         var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-        if (touchPassthrough) {
+        if (notTouchable) {
             flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         }
         return flags
     }
 
-    private fun buildLayoutParams(cfg: PetConfig): WindowManager.LayoutParams {
-        val type = when {
-            useAccessibilityOverlay -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            else -> @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
-        }
+    private fun buildLayoutParams(cfg: PetConfig, forceNotTouchable: Boolean): WindowManager.LayoutParams {
         return WindowManager.LayoutParams(
             (cfg.widthDp * density).roundToInt().coerceAtLeast(64),
             (cfg.heightDp * density).roundToInt().coerceAtLeast(64),
-            type,
-            buildFlags(cfg.touchPassthrough),
+            resolveOverlayType(),
+            buildFlags(cfg.touchPassthrough || forceNotTouchable),
             PixelFormat.RGBA_8888,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -93,7 +109,6 @@ class PetOverlayWindow(
             alpha = 1.0f
             dimAmount = 0f
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                // Anchor strictly to physical display coordinates; ignore status bar, nav bar, and IME shifts.
                 fitInsetsTypes = 0
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -104,8 +119,6 @@ class PetOverlayWindow(
 
     private fun applyMediaOpacity(opacity: Float) {
         val clamped = opacity.coerceIn(0.05f, 1.0f)
-        // Keep root window & container at full 1.0f alpha so toggling FLAG_NOT_TOUCHABLE
-        // never triggers double-layer or SurfaceFlinger alpha attenuation.
         layoutParams.alpha = 1.0f
         layoutParams.dimAmount = 0f
         container.alpha = 1.0f
@@ -119,9 +132,11 @@ class PetOverlayWindow(
         setupTouchHandling()
         bindMedia(config)
         applyMediaOpacity(config.opacity)
+        layoutParams.flags = buildFlags(config.touchPassthrough || shouldUseIrregularHitbox())
         try {
             windowManager.addView(container, layoutParams)
             attached = true
+            rebuildTouchProxies()
         } catch (_: Exception) {
         }
     }
@@ -130,7 +145,15 @@ class PetOverlayWindow(
         val old = config
         config = newConfig
 
-        layoutParams.flags = buildFlags(newConfig.touchPassthrough)
+        val mediaKey = "${newConfig.mediaPath}|${newConfig.mediaType}|${newConfig.resolution}"
+        val mediaChanged = mediaKey != currentMediaKey
+        if (mediaChanged) {
+            bindMedia(newConfig)
+        } else if (newConfig.mediaType == MediaType.VIDEO) {
+            applyVideoLoopAndVolume(newConfig, old)
+        }
+
+        layoutParams.flags = buildFlags(newConfig.touchPassthrough || shouldUseIrregularHitbox())
         layoutParams.x = newConfig.xPx
         layoutParams.y = newConfig.yPx
         layoutParams.width = (newConfig.widthDp * density).roundToInt().coerceAtLeast(64)
@@ -145,20 +168,17 @@ class PetOverlayWindow(
                 windowManager.updateViewLayout(container, layoutParams)
             } catch (_: Exception) {
             }
-        }
-
-        val mediaKey = "${newConfig.mediaPath}|${newConfig.mediaType}|${newConfig.resolution}"
-        if (mediaKey != currentMediaKey) {
-            bindMedia(newConfig)
-            applyMediaOpacity(newConfig.opacity)
-        } else if (newConfig.mediaType == MediaType.VIDEO) {
-            applyVideoLoopAndVolume(newConfig, old)
+            if (mediaChanged || old.touchPassthrough != newConfig.touchPassthrough) {
+                rebuildTouchProxies()
+            } else {
+                syncTouchProxyLayouts()
+            }
         }
     }
 
     /**
      * Re-applies the exact saved physical coordinates after configuration or display
-     * changes without clamping the pet inside screen edges (allowing edge-peeking).
+     * changes without clamping the pet inside screen edges.
      */
     fun reapplyPosition() {
         if (!attached) return
@@ -168,6 +188,7 @@ class PetOverlayWindow(
             windowManager.updateViewLayout(container, layoutParams)
         } catch (_: Exception) {
         }
+        syncTouchProxyLayouts()
     }
 
     fun controlVideo(command: String) {
@@ -189,6 +210,7 @@ class PetOverlayWindow(
 
     fun detach() {
         cancelLoopDelay()
+        detachTouchProxies()
         releaseMedia()
         if (attached) {
             try {
@@ -199,11 +221,103 @@ class PetOverlayWindow(
         }
     }
 
+    private fun detachTouchProxies() {
+        for ((view, _) in touchProxies) {
+            try {
+                windowManager.removeView(view)
+            } catch (_: Exception) {
+            }
+        }
+        touchProxies.clear()
+    }
+
+    /**
+     * Computes where the bitmap is drawn inside container under ImageView FIT_CENTER
+     * and maps each normalized opaque band to exact screen coordinates.
+     */
+    private fun computeBandScreenRect(band: CutoutProcessor.NormalizedBand): IntArray {
+        val cw = layoutParams.width.toFloat()
+        val ch = layoutParams.height.toFloat()
+        val bw = bitmapWidth.coerceAtLeast(1).toFloat()
+        val bh = bitmapHeight.coerceAtLeast(1).toFloat()
+        val fitScale = min(cw / bw, ch / bh)
+        val drawnW = bw * fitScale
+        val drawnH = bh * fitScale
+        val offX = (cw - drawnW) / 2f
+        val offY = (ch - drawnH) / 2f
+
+        val left = (layoutParams.x + offX + band.left * drawnW).roundToInt()
+        val top = (layoutParams.y + offY + band.top * drawnH).roundToInt()
+        val width = ((band.right - band.left) * drawnW).roundToInt().coerceAtLeast(12)
+        val height = ((band.bottom - band.top) * drawnH).roundToInt().coerceAtLeast(12)
+        return intArrayOf(left, top, width, height)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun rebuildTouchProxies() {
+        detachTouchProxies()
+        if (!attached || !shouldUseIrregularHitbox()) return
+        val listener = sharedTouchListener ?: return
+
+        for (band in hitBands) {
+            val rect = computeBandScreenRect(band)
+            val proxy = View(context).apply {
+                setBackgroundColor(Color.TRANSPARENT)
+                isClickable = true
+                isFocusable = false
+                setOnTouchListener(listener)
+            }
+            val lp = WindowManager.LayoutParams(
+                rect[2],
+                rect[3],
+                resolveOverlayType(),
+                buildFlags(notTouchable = false),
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = rect[0]
+                y = rect[1]
+                alpha = 1.0f
+                dimAmount = 0f
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    fitInsetsTypes = 0
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            try {
+                windowManager.addView(proxy, lp)
+                touchProxies.add(proxy to lp)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun syncTouchProxyLayouts() {
+        if (!attached || touchProxies.size != hitBands.size) return
+        for (i in hitBands.indices) {
+            val (proxy, lp) = touchProxies[i]
+            val rect = computeBandScreenRect(hitBands[i])
+            lp.x = rect[0]
+            lp.y = rect[1]
+            lp.width = rect[2]
+            lp.height = rect[3]
+            try {
+                windowManager.updateViewLayout(proxy, lp)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun bindMedia(cfg: PetConfig) {
         cancelLoopDelay()
         releaseMedia()
         container.removeAllViews()
         currentMediaKey = "${cfg.mediaPath}|${cfg.mediaType}|${cfg.resolution}"
+        hitBands = emptyList()
+        bitmapWidth = 0
+        bitmapHeight = 0
 
         if (cfg.mediaPath.isBlank() || !File(cfg.mediaPath).exists()) return
 
@@ -218,6 +332,11 @@ class PetOverlayWindow(
             }
             val bmp = MediaStorageHelper.decodeBitmapForResolution(cfg.mediaPath, cfg.resolution)
             currentBitmap = bmp
+            if (bmp != null) {
+                bitmapWidth = bmp.width
+                bitmapHeight = bmp.height
+                hitBands = CutoutProcessor.computeIrregularHitBands(bmp)
+            }
             iv.setImageBitmap(bmp)
             iv.imageAlpha = (cfg.opacity * 255f).roundToInt().coerceIn(13, 255)
             imageView = iv
@@ -372,6 +491,7 @@ class PetOverlayWindow(
                             windowManager.updateViewLayout(container, layoutParams)
                         } catch (_: Exception) {
                         }
+                        syncTouchProxyLayouts()
                     }
                     return true
                 }
@@ -383,14 +503,14 @@ class PetOverlayWindow(
             },
         )
 
-        container.setOnTouchListener { _: View, event: MotionEvent ->
-            if (config.touchPassthrough) return@setOnTouchListener false
+        val listener = View.OnTouchListener { _: View, event: MotionEvent ->
+            if (config.touchPassthrough) return@OnTouchListener false
 
             scaleDetector.onTouchEvent(event)
             gestureDetector.onTouchEvent(event)
 
             if (!config.allowDirectTransform) {
-                return@setOnTouchListener true
+                return@OnTouchListener true
             }
 
             when (event.actionMasked) {
@@ -416,6 +536,7 @@ class PetOverlayWindow(
                                     windowManager.updateViewLayout(container, layoutParams)
                                 } catch (_: Exception) {
                                 }
+                                syncTouchProxyLayouts()
                             }
                         }
                     }
@@ -429,6 +550,9 @@ class PetOverlayWindow(
             }
             true
         }
+
+        sharedTouchListener = listener
+        container.setOnTouchListener(listener)
     }
 
     private fun commitCurrentBounds() {

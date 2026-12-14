@@ -349,4 +349,211 @@ object CutoutProcessor {
         val scaledFeather = if (featherRadius > 0) (featherRadius * radiusScale).toInt().coerceIn(1, 60) else 0
         return composeOutput(original, upscaledMask, scaledFeather, edgeThreshold, showRedOverlay = false)
     }
+
+    data class TrimRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+        val width: Int get() = (right - left + 1).coerceAtLeast(1)
+        val height: Int get() = (bottom - top + 1).coerceAtLeast(1)
+    }
+
+    /**
+     * Normalized [0f..1f] rectangular sub-region covering opaque pixels of an irregular cutout.
+     */
+    data class NormalizedBand(val left: Float, val top: Float, val right: Float, val bottom: Float)
+
+    /**
+     * Pure-Kotlin tight bounding box finder for non-transparent pixels.
+     */
+    fun computeTrimBoundsFromAlpha(
+        alphas: IntArray,
+        width: Int,
+        height: Int,
+        alphaThreshold: Int = 8,
+        paddingPx: Int = 2,
+    ): TrimRect? {
+        if (width <= 0 || height <= 0 || alphas.size < width * height) return null
+        var minX = width
+        var minY = height
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until height) {
+            val row = y * width
+            for (x in 0 until width) {
+                if (alphas[row + x] > alphaThreshold) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        if (maxX < minX || maxY < minY) return null
+        val l = (minX - paddingPx).coerceAtLeast(0)
+        val t = (minY - paddingPx).coerceAtLeast(0)
+        val r = (maxX + paddingPx).coerceAtMost(width - 1)
+        val b = (maxY + paddingPx).coerceAtMost(height - 1)
+        return TrimRect(l, t, r, b)
+    }
+
+    /**
+     * Crops away outer transparent blank margins around a cutout bitmap while keeping
+     * a tiny safety padding for feathered edges.
+     */
+    fun trimTransparentMargins(
+        bitmap: Bitmap,
+        alphaThreshold: Int = 8,
+        paddingPx: Int = 2,
+    ): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        val alphas = IntArray(w * h) { Color.alpha(pixels[it]) }
+        val rect = computeTrimBoundsFromAlpha(alphas, w, h, alphaThreshold, paddingPx) ?: return bitmap
+        if (rect.left == 0 && rect.top == 0 && rect.width == w && rect.height == h) return bitmap
+        return Bitmap.createBitmap(bitmap, rect.left, rect.top, rect.width, rect.height)
+    }
+
+    /**
+     * Decomposes an irregular transparent alpha map into compact horizontal opaque bands
+     * (normalized 0f..1f) so floating windows can ignore transparent blank regions.
+     * Returns emptyList() for mostly opaque rectangular images (< 12% transparent area).
+     */
+    fun computeHitBandsFromAlpha(
+        alphas: IntArray,
+        width: Int,
+        height: Int,
+        bands: Int = 10,
+        alphaThreshold: Int = 20,
+        maxTotalBands: Int = 12,
+    ): List<NormalizedBand> {
+        if (width <= 0 || height <= 0 || alphas.size < width * height) return emptyList()
+
+        // Measure transparent ratio to skip overhead on standard rectangular images
+        val stepX = max(1, width / 96)
+        val stepY = max(1, height / 96)
+        var totalSamples = 0
+        var transparentSamples = 0
+        var ySample = 0
+        while (ySample < height) {
+            val row = ySample * width
+            var xSample = 0
+            while (xSample < width) {
+                totalSamples++
+                if (alphas[row + xSample] < alphaThreshold) transparentSamples++
+                xSample += stepX
+            }
+            ySample += stepY
+        }
+        if (totalSamples == 0 || transparentSamples.toFloat() / totalSamples < 0.12f) {
+            return emptyList()
+        }
+
+        val sliceCount = bands.coerceIn(4, 16)
+        val rawBands = mutableListOf<NormalizedBand>()
+        val minGapPx = max(2, (width * 0.16f).toInt())
+
+        for (b in 0 until sliceCount) {
+            val y0 = (b * height) / sliceCount
+            val y1 = (((b + 1) * height) / sliceCount).coerceAtMost(height)
+            if (y1 <= y0) continue
+
+            // Build column occupancy mask for this horizontal slice
+            val colHasOpaque = BooleanArray(width)
+            val rowStride = max(1, (y1 - y0) / 16)
+            var y = y0
+            while (y < y1) {
+                val row = y * width
+                for (x in 0 until width) {
+                    if (!colHasOpaque[x] && alphas[row + x] >= alphaThreshold) {
+                        colHasOpaque[x] = true
+                    }
+                }
+                y += rowStride
+            }
+
+            // Collect horizontal opaque runs, merging narrow gaps < minGapPx
+            val runs = mutableListOf<IntArray>() // [startX, endX]
+            var x = 0
+            while (x < width) {
+                if (!colHasOpaque[x]) {
+                    x++
+                    continue
+                }
+                val start = x
+                while (x < width && colHasOpaque[x]) x++
+                val end = x - 1
+                if (runs.isNotEmpty() && start - runs.last()[1] < minGapPx) {
+                    runs.last()[1] = end
+                } else {
+                    runs.add(intArrayOf(start, end))
+                }
+            }
+
+            // Keep up to 2 widest runs per slice so proxy window count stays compact
+            val topRuns = runs.sortedByDescending { it[1] - it[0] }.take(2).sortedBy { it[0] }
+            val topF = y0.toFloat() / height.toFloat()
+            val botF = y1.toFloat() / height.toFloat()
+            for (run in topRuns) {
+                val leftF = run[0].toFloat() / width.toFloat()
+                val rightF = (run[1] + 1).toFloat() / width.toFloat()
+                if (rightF - leftF >= 0.03f) {
+                    rawBands.add(NormalizedBand(leftF, topF, rightF, botF))
+                }
+            }
+        }
+
+        // Merge vertically adjacent single-span bands with similar horizontal bounds
+        val merged = mutableListOf<NormalizedBand>()
+        for (band in rawBands) {
+            val prevIdx = merged.indexOfLast {
+                abs(it.bottom - band.top) < 0.002f &&
+                    abs(it.left - band.left) <= 0.06f &&
+                    abs(it.right - band.right) <= 0.06f
+            }
+            if (prevIdx >= 0) {
+                val prev = merged[prevIdx]
+                merged[prevIdx] = NormalizedBand(
+                    left = min(prev.left, band.left),
+                    top = prev.top,
+                    right = max(prev.right, band.right),
+                    bottom = band.bottom,
+                )
+            } else {
+                merged.add(band)
+            }
+        }
+
+        return if (merged.size <= maxTotalBands) merged else merged.take(maxTotalBands)
+    }
+
+    fun computeIrregularHitBands(
+        bitmap: Bitmap,
+        bands: Int = 10,
+        alphaThreshold: Int = 20,
+    ): List<NormalizedBand> {
+        if (!bitmap.hasAlpha()) return emptyList()
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return emptyList()
+        // Downsample very large bitmaps for sub-millisecond alpha scanning
+        val maxScanDim = 256
+        val scanBmp = if (max(w, h) > maxScanDim) {
+            val scale = maxScanDim.toFloat() / max(w, h).toFloat()
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (w * scale).toInt().coerceAtLeast(1),
+                (h * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+        } else {
+            bitmap
+        }
+        val sw = scanBmp.width
+        val sh = scanBmp.height
+        val pixels = IntArray(sw * sh)
+        scanBmp.getPixels(pixels, 0, sw, 0, 0, sw, sh)
+        if (scanBmp !== bitmap) scanBmp.recycle()
+        val alphas = IntArray(sw * sh) { Color.alpha(pixels[it]) }
+        return computeHitBandsFromAlpha(alphas, sw, sh, bands = bands, alphaThreshold = alphaThreshold)
+    }
 }

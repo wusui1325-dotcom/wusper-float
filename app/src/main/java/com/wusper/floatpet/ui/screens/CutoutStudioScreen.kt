@@ -256,7 +256,9 @@ fun CutoutStudioScreen(
                     if (fullOrig != null && fullOrig !== src && fullOrig !== composed) {
                         fullOrig.recycle()
                     }
-                    composed
+                    val trimmed = CutoutProcessor.trimTransparentMargins(composed)
+                    if (trimmed !== composed) composed.recycle()
+                    trimmed
                 }
                 val savedPath = MediaStorageHelper.saveCutoutBitmap(context, finalPng)
                 isProcessing = false
@@ -267,18 +269,38 @@ fun CutoutStudioScreen(
                         source = MediaRecordSource.CUTOUT,
                         title = if (applyToTarget && targetPet != null) "${targetPet.name} 摳圖" else "摳圖作品",
                     )
+                    val aspect = finalPng.width.toFloat() / finalPng.height.coerceAtLeast(1).toFloat()
                     if (applyToTarget && targetPet != null) {
                         repository.updatePet(targetPet.id) {
-                            it.copy(mediaPath = savedPath, mediaType = MediaType.IMAGE)
+                            val baseLong = maxOf(it.widthDp, it.heightDp).coerceIn(64, 720)
+                            val (fitW, fitH) = if (aspect >= 1f) {
+                                baseLong to (baseLong / aspect).roundToInt().coerceIn(48, 720)
+                            } else {
+                                (baseLong * aspect).roundToInt().coerceIn(48, 720) to baseLong
+                            }
+                            it.copy(
+                                mediaPath = savedPath,
+                                mediaType = MediaType.IMAGE,
+                                widthDp = fitW,
+                                heightDp = fitH,
+                            )
                         }
                         PetOverlayService.sync(context)
                         Toast.makeText(context, "已套用至 ${targetPet.name}", Toast.LENGTH_SHORT).show()
                         onClearTargetPet()
                     } else {
+                        val baseLong = 160
+                        val (fitW, fitH) = if (aspect >= 1f) {
+                            baseLong to (baseLong / aspect).roundToInt().coerceIn(48, 720)
+                        } else {
+                            (baseLong * aspect).roundToInt().coerceIn(48, 720) to baseLong
+                        }
                         val newPet = PetConfig(
                             name = "摳圖桌寵 ${repository.pets.value.size + 1}",
                             mediaPath = savedPath,
                             mediaType = MediaType.IMAGE,
+                            widthDp = fitW,
+                            heightDp = fitH,
                             enabled = false,
                         )
                         repository.upsertPet(newPet)
@@ -313,7 +335,9 @@ fun CutoutStudioScreen(
                     if (fullOrig != null && fullOrig !== src && fullOrig !== composed) {
                         fullOrig.recycle()
                     }
-                    composed
+                    val trimmed = CutoutProcessor.trimTransparentMargins(composed)
+                    if (trimmed !== composed) composed.recycle()
+                    trimmed
                 }
                 val savedPath = MediaStorageHelper.saveCutoutBitmap(context, finalPng)
                 if (savedPath != null) {

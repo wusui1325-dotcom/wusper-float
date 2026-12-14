@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.2)'
+        description: 'Release tag (e.g. v1.0.3)'
         required: true
-        default: 'v1.0.2'
+        default: 'v1.0.3'
       version_code:
         description: 'Android versionCode'
         required: true
-        default: '10002'
+        default: '10003'
   push:
     tags:
       - 'v*'
@@ -100,10 +100,9 @@ jobs:
             ## Wusper Float ${{ env.TAG }}
 
             ### 更新重點
-            - **解除調節位置超出螢幕範圍限制**：移除全螢幕位置調節畫布與懸浮視窗同步時的螢幕邊界強制裁切，支援將桌寵自由放置於螢幕邊緣之外（如側邊探頭或去除圖片透明留白）
-            - 保留全螢幕實體座標系（`FLAG_LAYOUT_IN_SCREEN` + `FLAG_LAYOUT_NO_LIMITS` + `fitInsetsTypes = 0`），跨場景維持精準固定位置
-            - **最高原生解析度儲存**：匯出摳圖與儲存桌寵媒體皆以最高原始原生解析度輸出（摳圖自動於原圖尺寸無損合成透明 PNG，媒體檔案原檔直存不壓縮）
-            - **徹底解決 Android 12+ 觸控穿透變透明問題**：開啟「無障礙服務」後自動升級為系統信任層級 `TYPE_ACCESSIBILITY_OVERLAY`，完全繞過 Android 12+ 對一般懸浮窗 `FLAG_NOT_TOUCHABLE` 的 80% 透明度限制，維持 100% 真實不透明顯示
+            - **不規則摳圖範圍（排除透明空白區）**：
+              - 摳圖輸出自動裁切外圍透明空白邊緣並自動匹配桌寵顯示長寬比，消除多餘留白邊框
+              - 懸浮桌寵針對透明／摳圖圖片自動解析不規則實心輪廓分帶，僅於非透明區域接收點擊、拖曳與縮放；外框內的空白透明區自動穿透至底層應用
             - 包含正式簽名 APK 與 Android App Bundle (.aab)
           files: |
             ${{ env.APK_OUT }}
