@@ -607,20 +607,21 @@ private fun CutoutCanvasPane(
                 )
 
                 // Live brush ring indicator
-                if (brushCursor != null && tool != CutoutTool.PAN && boxSize.width > 0) {
+                val cursor = brushCursor
+                if (cursor != null && tool != CutoutTool.PAN && boxSize.width > 0) {
                     val fitScale = min(boxSize.width.toFloat() / sourceBitmap.width, boxSize.height.toFloat() / sourceBitmap.height)
                     val radiusOnScreen = brushSizePx * fitScale * zoomScale
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         drawCircle(
                             color = Color.White,
                             radius = radiusOnScreen,
-                            center = brushCursor,
+                            center = cursor,
                             style = Stroke(width = 2.5f),
                         )
                         drawCircle(
                             color = Color.Black,
                             radius = (radiusOnScreen - 2f).coerceAtLeast(1f),
-                            center = brushCursor,
+                            center = cursor,
                             style = Stroke(width = 1.2f),
                         )
                     }
