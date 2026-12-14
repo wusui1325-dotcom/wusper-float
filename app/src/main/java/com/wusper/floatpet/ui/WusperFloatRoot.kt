@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Pets
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,12 +54,14 @@ import com.wusper.floatpet.ui.screens.CutoutStudioScreen
 import com.wusper.floatpet.ui.screens.LogicScreen
 import com.wusper.floatpet.ui.screens.PermissionsScreen
 import com.wusper.floatpet.ui.screens.PetsScreen
+import com.wusper.floatpet.ui.screens.RecordsScreen
 import com.wusper.floatpet.ui.theme.LocalWusperPalette
 import com.wusper.floatpet.ui.theme.WusperFloatTheme
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
     PETS("桌寵", Icons.Rounded.Pets),
     CUTOUT("摳圖", Icons.Rounded.AutoFixHigh),
+    RECORDS("記錄", Icons.Rounded.PhotoLibrary),
     LOGIC("邏輯", Icons.Rounded.AccountTree),
     PERMISSIONS("權限", Icons.Rounded.Shield),
 }
@@ -74,6 +77,7 @@ fun WusperFloatRoot(
 
     var currentTab by remember { mutableStateOf(MainTab.PETS) }
     var cutoutTargetPet by remember { mutableStateOf<PetConfig?>(null) }
+    var cutoutInitialPath by remember { mutableStateOf<String?>(null) }
 
     WusperFloatTheme(darkTheme = darkTheme) {
         val p = LocalWusperPalette.current
@@ -94,7 +98,7 @@ fun WusperFloatRoot(
                         .background(p.paper)
                         .padding(vertical = 16.dp, horizontal = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Box(
                         modifier = Modifier
@@ -105,7 +109,7 @@ fun WusperFloatRoot(
                     ) {
                         Text("W", color = p.pillInk, fontWeight = FontWeight.Black, fontSize = 18.sp)
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     MainTab.entries.forEach { tab ->
                         val active = tab == currentTab
                         Column(
@@ -156,11 +160,19 @@ fun WusperFloatRoot(
                             logicEngine = logicEngine,
                             isExpanded = true,
                             cutoutTargetPet = cutoutTargetPet,
+                            cutoutInitialPath = cutoutInitialPath,
                             onOpenCutoutForPet = { pet ->
                                 cutoutTargetPet = pet
+                                cutoutInitialPath = null
+                                currentTab = MainTab.CUTOUT
+                            },
+                            onOpenCutoutForPath = { path ->
+                                cutoutTargetPet = null
+                                cutoutInitialPath = path
                                 currentTab = MainTab.CUTOUT
                             },
                             onClearCutoutTarget = { cutoutTargetPet = null },
+                            onClearCutoutInitialPath = { cutoutInitialPath = null },
                             onNavigatePets = { currentTab = MainTab.PETS },
                             onNavigatePermissions = { currentTab = MainTab.PERMISSIONS },
                         )
@@ -189,42 +201,49 @@ fun WusperFloatRoot(
                             logicEngine = logicEngine,
                             isExpanded = false,
                             cutoutTargetPet = cutoutTargetPet,
+                            cutoutInitialPath = cutoutInitialPath,
                             onOpenCutoutForPet = { pet ->
                                 cutoutTargetPet = pet
+                                cutoutInitialPath = null
+                                currentTab = MainTab.CUTOUT
+                            },
+                            onOpenCutoutForPath = { path ->
+                                cutoutTargetPet = null
+                                cutoutInitialPath = path
                                 currentTab = MainTab.CUTOUT
                             },
                             onClearCutoutTarget = { cutoutTargetPet = null },
+                            onClearCutoutInitialPath = { cutoutInitialPath = null },
                             onNavigatePets = { currentTab = MainTab.PETS },
                             onNavigatePermissions = { currentTab = MainTab.PERMISSIONS },
                         )
                     }
                 }
 
-                // Floating monochrome capsule bottom navigation bar (icon + label)
+                // Floating monochrome capsule bottom navigation bar (5 tabs: icon + label)
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
                         .fillMaxWidth()
                         .clip(CircleShape)
                         .background(p.paper)
                         .border(1.dp, p.line, CircleShape)
                         .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     MainTab.entries.forEach { tab ->
                         val active = tab == currentTab
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp)
+                                .height(48.dp)
                                 .clip(CircleShape)
                                 .background(if (active) p.pillBg else Color.Transparent)
-                                .clickable { currentTab = tab }
-                                .padding(horizontal = 6.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
+                                .clickable { currentTab = tab },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
                         ) {
                             Icon(
                                 imageVector = tab.icon,
@@ -232,11 +251,10 @@ fun WusperFloatRoot(
                                 tint = if (active) p.pillInk else p.mute,
                                 modifier = Modifier.size(18.dp),
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = tab.label,
                                 color = if (active) p.pillInk else p.mute,
-                                fontSize = 12.sp,
+                                fontSize = 10.sp,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                             )
                         }
@@ -296,8 +314,11 @@ private fun MainTabContent(
     logicEngine: LogicEngine,
     isExpanded: Boolean,
     cutoutTargetPet: PetConfig?,
+    cutoutInitialPath: String?,
     onOpenCutoutForPet: (PetConfig) -> Unit,
+    onOpenCutoutForPath: (String) -> Unit,
     onClearCutoutTarget: () -> Unit,
+    onClearCutoutInitialPath: () -> Unit,
     onNavigatePets: () -> Unit,
     onNavigatePermissions: () -> Unit,
 ) {
@@ -312,8 +333,16 @@ private fun MainTabContent(
             repository = repository,
             isExpanded = isExpanded,
             targetPet = cutoutTargetPet,
+            initialImagePath = cutoutInitialPath,
             onClearTargetPet = onClearCutoutTarget,
+            onClearInitialPath = onClearCutoutInitialPath,
             onSavedToPet = onNavigatePets,
+        )
+        MainTab.RECORDS -> RecordsScreen(
+            repository = repository,
+            isExpanded = isExpanded,
+            onOpenCutoutForPath = onOpenCutoutForPath,
+            onNavigatePets = onNavigatePets,
         )
         MainTab.LOGIC -> LogicScreen(
             repository = repository,

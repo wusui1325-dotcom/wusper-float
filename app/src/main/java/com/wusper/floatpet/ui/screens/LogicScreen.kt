@@ -66,6 +66,8 @@ import com.wusper.floatpet.model.LogicAction
 import com.wusper.floatpet.model.LogicCondition
 import com.wusper.floatpet.model.LogicRule
 import com.wusper.floatpet.model.LogicVariable
+import com.wusper.floatpet.model.MediaRecord
+import com.wusper.floatpet.model.MediaType
 import com.wusper.floatpet.model.PetConfig
 import com.wusper.floatpet.model.TriggerType
 import com.wusper.floatpet.model.VariableType
@@ -91,6 +93,7 @@ fun LogicScreen(
     val rules by repository.rules.collectAsState()
     val variables by repository.variables.collectAsState()
     val pets by repository.pets.collectAsState()
+    val records by repository.records.collectAsState()
     val logs by repository.logs.collectAsState()
 
     var activeTab by remember { mutableStateOf(LogicTab.RULES) }
@@ -153,6 +156,7 @@ fun LogicScreen(
                                 RuleEditorPane(
                                     rule = selectedRule,
                                     pets = pets,
+                                    records = records,
                                     variables = variables,
                                     showBack = false,
                                     onBack = {},
@@ -169,6 +173,7 @@ fun LogicScreen(
                         RuleEditorPane(
                             rule = selectedRule,
                             pets = pets,
+                            records = records,
                             variables = variables,
                             showBack = true,
                             onBack = { selectedRuleId = null },
@@ -222,7 +227,7 @@ private fun RuleListPane(
         MonoSectionHeader(
             icon = Icons.Rounded.AccountTree,
             title = "自動化邏輯",
-            helpText = "完整「觸發 → 條件 → 執行」引擎。可結合變數、桌寵互動、電量、時間或前景應用實現高度自訂行為。",
+            helpText = "完整「觸發 → 條件 → 執行」引擎。支援桌寵狀態判定、替換桌寵、替換桌寵媒體、變數計算與前景應用觸發。",
             trailing = {
                 MonoPillButton(
                     icon = Icons.Rounded.Add,
@@ -306,6 +311,7 @@ private fun RuleListPane(
 private fun RuleEditorPane(
     rule: LogicRule,
     pets: List<PetConfig>,
+    records: List<MediaRecord>,
     variables: List<LogicVariable>,
     showBack: Boolean,
     onBack: () -> Unit,
@@ -420,20 +426,20 @@ private fun RuleEditorPane(
             MonoSectionHeader(
                 icon = Icons.Rounded.FilterAlt,
                 title = "2. 條件 (${rule.conditions.size})",
-                helpText = "留空表示觸發即直接執行；新增多條條件可切換 AND（全部符合）或 OR（任一符合）。",
+                helpText = "留空表示觸發即直接執行；支援桌寵啟用、類型、穿透、透明度、媒體判定與變數比較。",
                 trailing = {
                     MonoPillButton(
                         icon = Icons.Rounded.Add,
                         label = "新增條件",
                         onClick = {
-                            val defaultVar = variables.firstOrNull()?.name ?: "count"
+                            val defaultPet = pets.firstOrNull()?.id ?: ""
                             onUpdate(
                                 rule.copy(
                                     conditions = rule.conditions + LogicCondition(
-                                        type = ConditionType.VARIABLE_COMPARE,
-                                        key = defaultVar,
+                                        type = ConditionType.PET_ENABLED,
+                                        key = defaultPet,
                                         op = CompareOp.EQ,
-                                        value = "1",
+                                        value = "true",
                                     ),
                                 ),
                             )
@@ -461,6 +467,7 @@ private fun RuleEditorPane(
                 ConditionRowEditor(
                     condition = cond,
                     pets = pets,
+                    records = records,
                     onChange = { updated ->
                         val next = rule.conditions.toMutableList().apply { this[idx] = updated }
                         onUpdate(rule.copy(conditions = next))
@@ -477,7 +484,7 @@ private fun RuleEditorPane(
             MonoSectionHeader(
                 icon = Icons.Rounded.PlayArrow,
                 title = "3. 執行動作 (${rule.actions.size})",
-                helpText = "條件滿足後依序執行。提示文字與數值欄位支援 {變數名} 動態替換。",
+                helpText = "條件滿足後依序執行。支援替換桌寵、替換桌寵媒體、調整透明度與變數計算；文字支援 {變數名}。",
                 trailing = {
                     MonoPillButton(
                         icon = Icons.Rounded.Add,
@@ -487,9 +494,10 @@ private fun RuleEditorPane(
                             onUpdate(
                                 rule.copy(
                                     actions = rule.actions + LogicAction(
-                                        type = ActionType.TOGGLE_PET,
+                                        type = ActionType.SWAP_PET,
                                         targetId = defaultPet,
-                                        mode = "toggle",
+                                        mode = "keep_pos",
+                                        value = pets.getOrNull(1)?.id ?: defaultPet,
                                     ),
                                 ),
                             )
@@ -506,6 +514,7 @@ private fun RuleEditorPane(
                     index = idx + 1,
                     action = act,
                     pets = pets,
+                    records = records,
                     variables = variables,
                     onChange = { updated ->
                         val next = rule.actions.toMutableList().apply { this[idx] = updated }
@@ -526,10 +535,14 @@ private fun RuleEditorPane(
 private fun ConditionRowEditor(
     condition: LogicCondition,
     pets: List<PetConfig>,
+    records: List<MediaRecord>,
     onChange: (LogicCondition) -> Unit,
     onRemove: () -> Unit,
 ) {
     val p = LocalWusperPalette.current
+    val petOpts = pets.map { it.id to it.name }
+    val petLabel = petOpts.firstOrNull { it.first == condition.key }?.second ?: "選擇桌寵"
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -582,8 +595,6 @@ private fun ConditionRowEditor(
                 }
             }
             ConditionType.PET_ENABLED -> {
-                val petOpts = pets.map { it.id to it.name }
-                val petLabel = petOpts.firstOrNull { it.first == condition.key }?.second ?: "選擇桌寵"
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(modifier = Modifier.weight(1f)) {
                         MonoDropdownField(
@@ -602,6 +613,105 @@ private fun ConditionRowEditor(
                         )
                     }
                 }
+            }
+            ConditionType.PET_MEDIA_TYPE -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        MonoDropdownField(
+                            label = "桌寵",
+                            selectedText = petLabel,
+                            options = petOpts,
+                            onSelect = { onChange(condition.copy(key = it)) },
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        MonoDropdownField(
+                            label = "媒體類型",
+                            selectedText = if (condition.value.equals("VIDEO", true)) "影片" else "圖片",
+                            options = listOf("IMAGE" to "圖片", "VIDEO" to "影片"),
+                            onSelect = { onChange(condition.copy(value = it)) },
+                        )
+                    }
+                }
+            }
+            ConditionType.PET_PASSTHROUGH -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        MonoDropdownField(
+                            label = "桌寵",
+                            selectedText = petLabel,
+                            options = petOpts,
+                            onSelect = { onChange(condition.copy(key = it)) },
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        MonoDropdownField(
+                            label = "觸控穿透",
+                            selectedText = if (condition.value == "false") "已關閉穿透" else "已開啟穿透",
+                            options = listOf("true" to "已開啟穿透", "false" to "已關閉穿透"),
+                            onSelect = { onChange(condition.copy(value = it)) },
+                        )
+                    }
+                }
+            }
+            ConditionType.PET_OPACITY -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        MonoDropdownField(
+                            label = "桌寵",
+                            selectedText = petLabel,
+                            options = petOpts,
+                            onSelect = { onChange(condition.copy(key = it)) },
+                        )
+                    }
+                    Box(modifier = Modifier.width(86.dp)) {
+                        MonoDropdownField(
+                            label = "比較",
+                            selectedText = condition.op.symbol,
+                            options = CompareOp.entries.map { it to it.symbol },
+                            onSelect = { onChange(condition.copy(op = it)) },
+                        )
+                    }
+                    OutlinedTextField(
+                        value = condition.value,
+                        onValueChange = { onChange(condition.copy(value = it)) },
+                        placeholder = { Text("0-100", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.width(86.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                }
+            }
+            ConditionType.PET_MEDIA_MATCH -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        MonoDropdownField(
+                            label = "桌寵",
+                            selectedText = petLabel,
+                            options = petOpts,
+                            onSelect = { onChange(condition.copy(key = it)) },
+                        )
+                    }
+                    Box(modifier = Modifier.width(96.dp)) {
+                        MonoDropdownField(
+                            label = "比對",
+                            selectedText = condition.op.symbol,
+                            options = listOf(CompareOp.EQ to "==", CompareOp.NEQ to "!=", CompareOp.CONTAINS to "包含"),
+                            onSelect = { onChange(condition.copy(op = it)) },
+                        )
+                    }
+                }
+                val recOpts = records.map { rec ->
+                    rec.path to "${rec.source.label} · ${rec.title} (${rec.mediaType.label})"
+                }
+                val selectedRecLabel = recOpts.firstOrNull { it.first == condition.value }?.second
+                    ?: if (condition.value.isNotBlank()) condition.value.substringAfterLast('/') else "從記錄選擇媒體"
+                MonoDropdownField(
+                    label = "比對媒體（從記錄選擇）",
+                    selectedText = selectedRecLabel,
+                    options = recOpts.ifEmpty { listOf("" to "尚無歷史記錄") },
+                    onSelect = { if (it.isNotBlank()) onChange(condition.copy(value = it)) },
+                )
             }
             ConditionType.BATTERY_LEVEL, ConditionType.FOREGROUND_APP -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -656,6 +766,7 @@ private fun ActionRowEditor(
     index: Int,
     action: LogicAction,
     pets: List<PetConfig>,
+    records: List<MediaRecord>,
     variables: List<LogicVariable>,
     onChange: (LogicAction) -> Unit,
     onRemove: () -> Unit,
@@ -747,6 +858,67 @@ private fun ActionRowEditor(
                         )
                     }
                 }
+            }
+            ActionType.SWAP_PET -> {
+                val replaceName = petOpts.firstOrNull { it.first == action.value }?.second ?: "選擇替換後桌寵"
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        MonoDropdownField(
+                            label = "原桌寵（關閉）",
+                            selectedText = selectedPetName,
+                            options = petOpts,
+                            onSelect = { onChange(action.copy(targetId = it)) },
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        MonoDropdownField(
+                            label = "替換為（啟用）",
+                            selectedText = replaceName,
+                            options = petOpts,
+                            onSelect = { onChange(action.copy(value = it)) },
+                        )
+                    }
+                }
+                MonoDropdownField(
+                    label = "位置處理",
+                    selectedText = if (action.mode == "keep_own") "保留各自原本位置與大小" else "繼承原桌寵位置與大小",
+                    options = listOf(
+                        "keep_pos" to "繼承原桌寵位置與大小",
+                        "keep_own" to "保留各自原本位置與大小",
+                    ),
+                    onSelect = { onChange(action.copy(mode = it)) },
+                )
+            }
+            ActionType.REPLACE_PET_MEDIA -> {
+                val recOpts = records.map { rec ->
+                    rec to "${rec.source.label} · ${rec.title} (${rec.mediaType.label})"
+                }
+                val selectedRecLabel = records.firstOrNull { it.path == action.value }?.let {
+                    "${it.source.label} · ${it.title} (${it.mediaType.label})"
+                } ?: if (action.value.isNotBlank()) action.value.substringAfterLast('/') else "從記錄選擇媒體/摳圖"
+
+                MonoDropdownField(
+                    label = "目標桌寵",
+                    selectedText = selectedPetName,
+                    options = petOpts,
+                    onSelect = { onChange(action.copy(targetId = it)) },
+                )
+                MonoDropdownField(
+                    label = "替換為媒體（從歷史記錄選擇）",
+                    selectedText = selectedRecLabel,
+                    options = if (recOpts.isNotEmpty()) {
+                        recOpts
+                    } else {
+                        listOf(
+                            MediaRecord(title = "尚無記錄", path = "", mediaType = MediaType.IMAGE) to "尚無歷史記錄",
+                        )
+                    },
+                    onSelect = { rec ->
+                        if (rec.path.isNotBlank()) {
+                            onChange(action.copy(value = rec.path, mode = rec.mediaType.name))
+                        }
+                    },
+                )
             }
             ActionType.SET_PET_OPACITY -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

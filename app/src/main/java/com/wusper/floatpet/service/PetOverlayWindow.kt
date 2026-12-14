@@ -3,6 +3,7 @@ package com.wusper.floatpet.service
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.SurfaceTexture
 import android.net.Uri
@@ -44,6 +45,8 @@ class PetOverlayWindow(
     private val handler = Handler(Looper.getMainLooper())
 
     private val container = FrameLayout(context).apply {
+        setBackgroundColor(Color.TRANSPARENT)
+        alpha = 1.0f
         isClickable = true
         isFocusable = false
     }
@@ -59,6 +62,17 @@ class PetOverlayWindow(
 
     private var currentMediaKey = ""
 
+    private fun buildFlags(touchPassthrough: Boolean): Int {
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        if (touchPassthrough) {
+            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        return flags
+    }
+
     private fun buildLayoutParams(cfg: PetConfig): WindowManager.LayoutParams {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -66,22 +80,37 @@ class PetOverlayWindow(
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
-        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        if (cfg.touchPassthrough) {
-            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        }
         return WindowManager.LayoutParams(
             (cfg.widthDp * density).roundToInt().coerceAtLeast(64),
             (cfg.heightDp * density).roundToInt().coerceAtLeast(64),
             type,
-            flags,
-            PixelFormat.TRANSLUCENT,
+            buildFlags(cfg.touchPassthrough),
+            PixelFormat.RGBA_8888,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = cfg.xPx
             y = cfg.yPx
+            alpha = 1.0f
+            dimAmount = 0f
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                // Anchor strictly to physical display coordinates; ignore status bar, nav bar, and IME shifts.
+                fitInsetsTypes = 0
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
+    }
+
+    private fun applyMediaOpacity(opacity: Float) {
+        val clamped = opacity.coerceIn(0.05f, 1.0f)
+        // Keep root window & container at full 1.0f alpha so toggling FLAG_NOT_TOUCHABLE
+        // never triggers double-layer or SurfaceFlinger alpha attenuation.
+        layoutParams.alpha = 1.0f
+        layoutParams.dimAmount = 0f
+        container.alpha = 1.0f
+        imageView?.imageAlpha = (clamped * 255f).roundToInt().coerceIn(13, 255)
+        textureView?.alpha = clamped
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -89,7 +118,7 @@ class PetOverlayWindow(
         if (attached) return
         setupTouchHandling()
         bindMedia(config)
-        container.alpha = config.opacity
+        applyMediaOpacity(config.opacity)
         try {
             windowManager.addView(container, layoutParams)
             attached = true
@@ -101,18 +130,15 @@ class PetOverlayWindow(
         val old = config
         config = newConfig
 
-        container.alpha = newConfig.opacity
-
-        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        if (newConfig.touchPassthrough) {
-            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        }
-        layoutParams.flags = flags
+        layoutParams.flags = buildFlags(newConfig.touchPassthrough)
         layoutParams.x = newConfig.xPx
         layoutParams.y = newConfig.yPx
         layoutParams.width = (newConfig.widthDp * density).roundToInt().coerceAtLeast(64)
         layoutParams.height = (newConfig.heightDp * density).roundToInt().coerceAtLeast(64)
+        layoutParams.alpha = 1.0f
+        layoutParams.dimAmount = 0f
+
+        applyMediaOpacity(newConfig.opacity)
 
         if (attached) {
             try {
@@ -124,8 +150,29 @@ class PetOverlayWindow(
         val mediaKey = "${newConfig.mediaPath}|${newConfig.mediaType}|${newConfig.resolution}"
         if (mediaKey != currentMediaKey) {
             bindMedia(newConfig)
+            applyMediaOpacity(newConfig.opacity)
         } else if (newConfig.mediaType == MediaType.VIDEO) {
             applyVideoLoopAndVolume(newConfig, old)
+        }
+    }
+
+    /**
+     * Keeps the floating pet visible within current screen bounds after orientation
+     * or multi-window changes without overwriting saved portrait/landscape preferences.
+     */
+    fun clampToDisplayBounds(screenWidthPx: Int, screenHeightPx: Int) {
+        if (!attached || screenWidthPx <= 0 || screenHeightPx <= 0) return
+        val maxX = (screenWidthPx - layoutParams.width).coerceAtLeast(0)
+        val maxY = (screenHeightPx - layoutParams.height).coerceAtLeast(0)
+        val clampedX = config.xPx.coerceIn(0, maxX)
+        val clampedY = config.yPx.coerceIn(0, maxY)
+        if (layoutParams.x != clampedX || layoutParams.y != clampedY) {
+            layoutParams.x = clampedX
+            layoutParams.y = clampedY
+            try {
+                windowManager.updateViewLayout(container, layoutParams)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -169,6 +216,7 @@ class PetOverlayWindow(
         if (cfg.mediaType == MediaType.IMAGE) {
             val iv = ImageView(context).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
+                setBackgroundColor(Color.TRANSPARENT)
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT,
@@ -177,11 +225,13 @@ class PetOverlayWindow(
             val bmp = MediaStorageHelper.decodeBitmapForResolution(cfg.mediaPath, cfg.resolution)
             currentBitmap = bmp
             iv.setImageBitmap(bmp)
+            iv.imageAlpha = (cfg.opacity * 255f).roundToInt().coerceIn(13, 255)
             imageView = iv
             container.addView(iv)
         } else {
             val tv = TextureView(context).apply {
                 isOpaque = false
+                alpha = cfg.opacity
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT,
@@ -214,10 +264,9 @@ class PetOverlayWindow(
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_ENDED && config.videoLoop && config.loopGapMs > 0) {
                         cancelLoopDelay()
-                        // Brief dim/pause during loop gap so interval is visibly distinct
-                        textureView?.alpha = 0.2f
+                        textureView?.alpha = (config.opacity * 0.2f).coerceAtLeast(0.05f)
                         val runnable = Runnable {
-                            textureView?.alpha = 1f
+                            textureView?.alpha = config.opacity
                             exoPlayer?.seekTo(0)
                             exoPlayer?.play()
                         }
@@ -249,7 +298,7 @@ class PetOverlayWindow(
         player.volume = if (newCfg.videoMuted) 0f else 1f
         if (newCfg.videoLoop != oldCfg.videoLoop || newCfg.loopGapMs != oldCfg.loopGapMs) {
             cancelLoopDelay()
-            textureView?.alpha = 1f
+            textureView?.alpha = newCfg.opacity
             player.repeatMode = if (newCfg.videoLoop && newCfg.loopGapMs == 0) {
                 Player.REPEAT_MODE_ONE
             } else {

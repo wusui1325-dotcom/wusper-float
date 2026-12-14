@@ -15,7 +15,7 @@ import com.wusper.floatpet.model.ConditionType
 import com.wusper.floatpet.model.LogicAction
 import com.wusper.floatpet.model.LogicCondition
 import com.wusper.floatpet.model.LogicRule
-import com.wusper.floatpet.model.LogicVariable
+import com.wusper.floatpet.model.MediaType
 import com.wusper.floatpet.model.PetConfig
 import com.wusper.floatpet.model.TriggerType
 import kotlinx.coroutines.CoroutineScope
@@ -23,7 +23,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Calendar
+import kotlin.math.roundToInt
 
 data class EvaluationContext(
     val variables: Map<String, String>,
@@ -58,7 +60,6 @@ object LogicEvaluator {
         return if (start <= end) {
             minutesOfDay in start..end
         } else {
-            // Overnight range, e.g. 22:00-07:00
             minutesOfDay >= start || minutesOfDay <= end
         }
     }
@@ -82,6 +83,24 @@ object LogicEvaluator {
                 val pet = ctx.pets[cond.key] ?: return false
                 val expected = cond.value.equals("true", ignoreCase = true) || cond.value == "1"
                 pet.enabled == expected
+            }
+            ConditionType.PET_MEDIA_TYPE -> {
+                val pet = ctx.pets[cond.key] ?: return false
+                pet.mediaType.name.equals(cond.value, ignoreCase = true)
+            }
+            ConditionType.PET_PASSTHROUGH -> {
+                val pet = ctx.pets[cond.key] ?: return false
+                val expected = cond.value.equals("true", ignoreCase = true) || cond.value == "1"
+                pet.touchPassthrough == expected
+            }
+            ConditionType.PET_OPACITY -> {
+                val pet = ctx.pets[cond.key] ?: return false
+                val pct = (pet.opacity * 100f).roundToInt().toString()
+                compareValues(pct, cond.op, cond.value)
+            }
+            ConditionType.PET_MEDIA_MATCH -> {
+                val pet = ctx.pets[cond.key] ?: return false
+                compareValues(pet.mediaPath, cond.op, cond.value)
             }
             ConditionType.BATTERY_LEVEL -> {
                 compareValues(ctx.batteryPercent.toString(), cond.op, cond.value)
@@ -207,6 +226,43 @@ class LogicEngine(
                     else -> !pet.enabled
                 }
                 repository.updatePet(pet.id) { it.copy(enabled = nextEnabled) }
+                onSyncOverlays?.invoke()
+            }
+            ActionType.SWAP_PET -> {
+                val fromPet = repository.getPet(action.targetId) ?: return
+                val toPet = repository.getPet(action.value) ?: return
+                if (fromPet.id == toPet.id) return
+                val keepBounds = !action.mode.equals("independent", ignoreCase = true)
+                repository.updatePet(fromPet.id) { it.copy(enabled = false) }
+                repository.updatePet(toPet.id) {
+                    if (keepBounds) {
+                        it.copy(
+                            enabled = true,
+                            xPx = fromPet.xPx,
+                            yPx = fromPet.yPx,
+                            widthDp = fromPet.widthDp,
+                            heightDp = fromPet.heightDp,
+                        )
+                    } else {
+                        it.copy(enabled = true)
+                    }
+                }
+                onSyncOverlays?.invoke()
+            }
+            ActionType.REPLACE_PET_MEDIA -> {
+                val pet = repository.getPet(action.targetId) ?: return
+                val path = action.value.trim()
+                if (path.isBlank() || !File(path).exists()) return
+                val rec = repository.records.value.firstOrNull { it.path == path }
+                val inferredType = rec?.mediaType
+                    ?: if (action.mode.equals("VIDEO", ignoreCase = true) ||
+                        path.lowercase().endsWith(".mp4") ||
+                        path.lowercase().endsWith(".webm") ||
+                        path.lowercase().endsWith(".mkv")
+                    ) MediaType.VIDEO else MediaType.IMAGE
+                repository.updatePet(pet.id) {
+                    it.copy(mediaPath = path, mediaType = inferredType)
+                }
                 onSyncOverlays?.invoke()
             }
             ActionType.SET_PET_OPACITY -> {

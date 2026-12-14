@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
@@ -109,6 +110,22 @@ class PetOverlayService : Service() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val (w, h) = currentDisplaySizePx()
+        activeWindows.values.forEach { it.clampToDisplayBounds(w, h) }
+    }
+
+    private fun currentDisplaySizePx(): Pair<Int, Int> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            bounds.width() to bounds.height()
+        } else {
+            val dm = resources.displayMetrics
+            dm.widthPixels to dm.heightPixels
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_ALL) {
             val repo = WusperFloatApp.instance.repository
@@ -131,19 +148,20 @@ class PetOverlayService : Service() {
 
         val enabledMap = pets.filter { it.enabled && it.mediaPath.isNotBlank() }.associateBy { it.id }
 
-        // Remove disabled or deleted pets
         val toRemove = activeWindows.keys.filterNot { it in enabledMap.keys }
         for (id in toRemove) {
             activeWindows.remove(id)?.detach()
         }
 
-        // Add or update enabled pets
         val repo = WusperFloatApp.instance.repository
         val engine = WusperFloatApp.instance.logicEngine
+        val (dispW, dispH) = currentDisplaySizePx()
+
         for ((id, pet) in enabledMap) {
             val existing = activeWindows[id]
             if (existing != null) {
                 existing.update(pet)
+                existing.clampToDisplayBounds(dispW, dispH)
             } else {
                 val win = PetOverlayWindow(
                     context = this,
@@ -159,6 +177,7 @@ class PetOverlayService : Service() {
                     onLongPress = { pid -> engine.onTrigger(TriggerType.PET_LONG_PRESS, petId = pid) },
                 )
                 win.attach()
+                win.clampToDisplayBounds(dispW, dispH)
                 activeWindows[id] = win
             }
         }

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Hd
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Image
@@ -77,13 +78,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wusper.floatpet.data.FloatRepository
 import com.wusper.floatpet.data.MediaStorageHelper
+import com.wusper.floatpet.model.MediaRecordSource
 import com.wusper.floatpet.model.MediaType
 import com.wusper.floatpet.model.PetConfig
 import com.wusper.floatpet.model.ResolutionPreset
 import com.wusper.floatpet.service.PetOverlayService
 import com.wusper.floatpet.ui.PositionAdjustActivity
 import com.wusper.floatpet.ui.components.CheckerboardBackground
-import com.wusper.floatpet.ui.components.HelpBadge
 import com.wusper.floatpet.ui.components.MonoCard
 import com.wusper.floatpet.ui.components.MonoIconButton
 import com.wusper.floatpet.ui.components.MonoPillButton
@@ -118,8 +119,15 @@ fun PetsScreen(
             scope.launch {
                 val imported = MediaStorageHelper.importMediaFromUri(context, uri)
                 if (imported != null) {
+                    val petName = "桌寵 ${pets.size + 1}"
+                    repository.addMediaRecord(
+                        path = imported.localPath,
+                        mediaType = imported.mediaType,
+                        source = MediaRecordSource.IMPORT,
+                        title = petName,
+                    )
                     val newPet = PetConfig(
-                        name = "桌寵 ${pets.size + 1}",
+                        name = petName,
                         mediaPath = imported.localPath,
                         mediaType = imported.mediaType,
                         enabled = false,
@@ -232,7 +240,6 @@ private fun PetListPane(
     onDeletePet: (PetConfig) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val p = LocalWusperPalette.current
     Column(modifier = modifier.fillMaxSize()) {
         MonoSectionHeader(
             icon = Icons.Rounded.Pets,
@@ -394,6 +401,12 @@ private fun PetDetailPane(
             scope.launch {
                 val imported = MediaStorageHelper.importMediaFromUri(context, uri)
                 if (imported != null) {
+                    repository.addMediaRecord(
+                        path = imported.localPath,
+                        mediaType = imported.mediaType,
+                        source = MediaRecordSource.IMPORT,
+                        title = pet.name,
+                    )
                     repository.updatePet(pet.id) {
                         it.copy(mediaPath = imported.localPath, mediaType = imported.mediaType)
                     }
@@ -518,6 +531,29 @@ private fun PetDetailPane(
                         modifier = Modifier.weight(1f),
                     )
                 }
+            }
+            if (pet.mediaPath.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                MonoPillButton(
+                    icon = Icons.Rounded.Download,
+                    label = "儲存媒體至裝置",
+                    onClick = {
+                        scope.launch {
+                            val ok = MediaStorageHelper.saveLocalMediaToDevice(
+                                context = context,
+                                localPath = pet.mediaPath,
+                                mediaType = pet.mediaType,
+                                prefix = "WusperPet",
+                            )
+                            Toast.makeText(
+                                context,
+                                if (ok) "已儲存至裝置相簿 (WusperFloat)" else "儲存至裝置失敗",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
 

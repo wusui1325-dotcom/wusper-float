@@ -10,9 +10,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,21 +27,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Contrast
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.Redo
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Tune
@@ -55,6 +60,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import com.wusper.floatpet.data.FloatRepository
 import com.wusper.floatpet.data.MediaStorageHelper
 import com.wusper.floatpet.engine.CutoutProcessor
+import com.wusper.floatpet.model.MediaRecordSource
 import com.wusper.floatpet.model.MediaType
 import com.wusper.floatpet.model.PetConfig
 import com.wusper.floatpet.model.ResolutionPreset
@@ -102,7 +109,9 @@ fun CutoutStudioScreen(
     repository: FloatRepository,
     isExpanded: Boolean,
     targetPet: PetConfig?,
+    initialImagePath: String?,
     onClearTargetPet: () -> Unit,
+    onClearInitialPath: () -> Unit,
     onSavedToPet: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -173,6 +182,17 @@ fun CutoutStudioScreen(
         }
     }
 
+    // Load raw image path if opened from RecordsScreen
+    LaunchedEffect(initialImagePath) {
+        if (!initialImagePath.isNullOrBlank()) {
+            val bmp = withContext(Dispatchers.IO) {
+                MediaStorageHelper.decodeBitmapForResolution(initialImagePath, ResolutionPreset.P1080)
+            }
+            if (bmp != null) loadBitmapForEditing(bmp)
+            onClearInitialPath()
+        }
+    }
+
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri: Uri? ->
@@ -180,6 +200,12 @@ fun CutoutStudioScreen(
             scope.launch {
                 val imported = MediaStorageHelper.importMediaFromUri(context, uri)
                 if (imported != null) {
+                    repository.addMediaRecord(
+                        path = imported.localPath,
+                        mediaType = imported.mediaType,
+                        source = MediaRecordSource.IMPORT,
+                        title = "摳圖原圖",
+                    )
                     val bmp = withContext(Dispatchers.IO) {
                         MediaStorageHelper.decodeBitmapForResolution(imported.localPath, ResolutionPreset.P1080)
                     }
@@ -223,6 +249,12 @@ fun CutoutStudioScreen(
                 val savedPath = MediaStorageHelper.saveCutoutBitmap(context, finalPng)
                 isProcessing = false
                 if (savedPath != null) {
+                    repository.addMediaRecord(
+                        path = savedPath,
+                        mediaType = MediaType.IMAGE,
+                        source = MediaRecordSource.CUTOUT,
+                        title = if (applyToTarget && targetPet != null) "${targetPet.name} 摳圖" else "摳圖作品",
+                    )
                     if (applyToTarget && targetPet != null) {
                         repository.updatePet(targetPet.id) {
                             it.copy(mediaPath = savedPath, mediaType = MediaType.IMAGE)
@@ -246,16 +278,49 @@ fun CutoutStudioScreen(
         }
     }
 
+    val saveToDevice: () -> Unit = {
+        val src = sourceBitmap
+        val mask = maskData
+        if (src != null && mask != null && !isProcessing) {
+            isProcessing = true
+            scope.launch {
+                val finalPng = withContext(Dispatchers.Default) {
+                    CutoutProcessor.composeOutput(
+                        source = src,
+                        rawMask = mask,
+                        featherRadius = featherRadius,
+                        edgeThreshold = edgeThreshold,
+                        showRedOverlay = false,
+                    )
+                }
+                val savedPath = MediaStorageHelper.saveCutoutBitmap(context, finalPng)
+                if (savedPath != null) {
+                    repository.addMediaRecord(
+                        path = savedPath,
+                        mediaType = MediaType.IMAGE,
+                        source = MediaRecordSource.CUTOUT,
+                        title = "已匯出摳圖",
+                    )
+                }
+                val ok = MediaStorageHelper.saveBitmapToDeviceGallery(context, finalPng, prefix = "WusperCutout")
+                isProcessing = false
+                Toast.makeText(
+                    context,
+                    if (ok) "已儲存透明 PNG 至裝置相簿 (Pictures/WusperFloat)" else "儲存至裝置失敗",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
     val canvasSection: @Composable (Modifier) -> Unit = { mod ->
         CutoutCanvasPane(
             modifier = mod,
             sourceBitmap = sourceBitmap,
             previewBitmap = previewBitmap,
-            maskData = maskData,
             tool = tool,
             backdrop = backdrop,
             brushSizePx = brushSizePx,
-            brushHardness = brushHardness,
             zoomScale = zoomScale,
             panOffset = panOffset,
             brushCursor = brushCursor,
@@ -264,9 +329,32 @@ fun CutoutStudioScreen(
             onPickImage = {
                 imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             },
-            onPanZoom = { pan, zoom ->
-                zoomScale = (zoomScale * zoom).coerceIn(1f, 8f)
-                panOffset += pan
+            onPanZoom = { pan, zoom, centroid, boxSize ->
+                val prevScale = zoomScale
+                val nextScale = (prevScale * zoom).coerceIn(0.5f, 8f)
+                val factor = nextScale / prevScale
+                val center = Offset(boxSize.width / 2f, boxSize.height / 2f)
+                // Keep focal centroid anchored during pinch zoom
+                val focalFromCenter = centroid - center
+                val nextPan = (panOffset - focalFromCenter) * factor + focalFromCenter + pan
+                zoomScale = nextScale
+                panOffset = if (nextScale <= 1f && zoom < 1f) {
+                    Offset(
+                        nextPan.x.coerceIn(-boxSize.width * 0.5f, boxSize.width * 0.5f),
+                        nextPan.y.coerceIn(-boxSize.height * 0.5f, boxSize.height * 0.5f),
+                    )
+                } else {
+                    nextPan
+                }
+            },
+            onStepZoom = { delta ->
+                val next = (zoomScale + delta).coerceIn(0.5f, 8f)
+                zoomScale = next
+                if (next <= 1f) panOffset = Offset.Zero
+            },
+            onResetZoom = {
+                zoomScale = 1f
+                panOffset = Offset.Zero
             },
             onStrokeStart = {
                 maskData?.let {
@@ -307,7 +395,7 @@ fun CutoutStudioScreen(
                 MonoSectionHeader(
                     icon = Icons.Rounded.AutoFixHigh,
                     title = "AI 摳圖與復原",
-                    helpText = "內置深度學習主體分割模型，一鍵分離人物、角色或物件；隨後可用畫筆精修邊緣並調節羽化。",
+                    helpText = "內置深度學習主體分割模型，一鍵分離人物、角色或物件；任何模式下皆可雙指縮放平移畫布，或用畫筆精修邊緣。",
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
@@ -470,6 +558,13 @@ fun CutoutStudioScreen(
                     modifier = Modifier.weight(1f),
                 )
             }
+            MonoPillButton(
+                icon = Icons.Rounded.Download,
+                label = "儲存摳圖至裝置相簿",
+                enabled = sourceBitmap != null && !isProcessing,
+                onClick = saveToDevice,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Spacer(modifier = Modifier.height(92.dp))
         }
     }
@@ -502,18 +597,18 @@ private fun CutoutCanvasPane(
     modifier: Modifier,
     sourceBitmap: Bitmap?,
     previewBitmap: Bitmap?,
-    maskData: FloatArray?,
     tool: CutoutTool,
     backdrop: BackdropMode,
     brushSizePx: Float,
-    brushHardness: Float,
     zoomScale: Float,
     panOffset: Offset,
     brushCursor: Offset?,
     isProcessing: Boolean,
     statusBadge: String,
     onPickImage: () -> Unit,
-    onPanZoom: (Offset, Float) -> Unit,
+    onPanZoom: (pan: Offset, zoom: Float, centroid: Offset, boxSize: IntSize) -> Unit,
+    onStepZoom: (Float) -> Unit,
+    onResetZoom: () -> Unit,
     onStrokeStart: () -> Unit,
     onStrokePoint: (Offset, Offset, Offset) -> Unit,
     onStrokeEnd: () -> Unit,
@@ -521,13 +616,21 @@ private fun CutoutCanvasPane(
     val p = LocalWusperPalette.current
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
 
+    // Keep live state references so pointerInput is NEVER cancelled mid-gesture!
+    val currentTool by rememberUpdatedState(tool)
+    val currentZoom by rememberUpdatedState(zoomScale)
+    val currentPan by rememberUpdatedState(panOffset)
+    val currentOnPanZoom by rememberUpdatedState(onPanZoom)
+    val currentOnStrokeStart by rememberUpdatedState(onStrokeStart)
+    val currentOnStrokePoint by rememberUpdatedState(onStrokePoint)
+    val currentOnStrokeEnd by rememberUpdatedState(onStrokeEnd)
+
     fun screenToImage(screenPt: Offset, bmp: Bitmap): Offset? {
         if (boxSize.width <= 0 || boxSize.height <= 0) return null
         val cx = boxSize.width / 2f
         val cy = boxSize.height / 2f
-        // Undo graphicsLayer translation + scale around center
-        val unscaledX = (screenPt.x - cx - panOffset.x) / zoomScale + cx
-        val unscaledY = (screenPt.y - cy - panOffset.y) / zoomScale + cy
+        val unscaledX = (screenPt.x - cx - currentPan.x) / currentZoom + cx
+        val unscaledY = (screenPt.y - cy - currentPan.y) / currentZoom + cy
 
         val fitScale = min(boxSize.width.toFloat() / bmp.width, boxSize.height.toFloat() / bmp.height)
         val drawnW = bmp.width * fitScale
@@ -560,33 +663,54 @@ private fun CutoutCanvasPane(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(tool, sourceBitmap, zoomScale, panOffset, brushSizePx, brushHardness) {
-                        if (tool == CutoutTool.PAN) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                onPanZoom(pan, zoom)
-                            }
-                        } else {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val startImg = screenToImage(down.position, sourceBitmap)
+                    .pointerInput(sourceBitmap) {
+                        awaitEachGesture {
+                            val firstDown = awaitFirstDown(requireUnconsumed = false)
+                            var isTransformGesture = currentTool == CutoutTool.PAN
+                            var strokeStarted = false
+                            var prevImg: Offset? = null
+
+                            if (!isTransformGesture) {
+                                val startImg = screenToImage(firstDown.position, sourceBitmap)
                                 if (startImg != null) {
-                                    onStrokeStart()
-                                    onStrokePoint(startImg, startImg, down.position)
-                                    var prevImg: Offset = startImg
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull() ?: break
-                                        if (!change.pressed) {
-                                            onStrokeEnd()
-                                            break
-                                        }
-                                        val curImg = screenToImage(change.position, sourceBitmap)
-                                        if (curImg != null) {
-                                            onStrokePoint(prevImg, curImg, change.position)
-                                            prevImg = curImg
-                                        }
-                                        change.consume()
+                                    currentOnStrokeStart()
+                                    currentOnStrokePoint(startImg, startImg, firstDown.position)
+                                    prevImg = startImg
+                                    strokeStarted = true
+                                }
+                            }
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) {
+                                    if (strokeStarted) currentOnStrokeEnd()
+                                    break
+                                }
+
+                                // 2+ fingers always trigger smooth pinch-zoom & pan regardless of selected tool
+                                if (pressed.size >= 2 || isTransformGesture) {
+                                    if (strokeStarted) {
+                                        currentOnStrokeEnd()
+                                        strokeStarted = false
                                     }
+                                    isTransformGesture = true
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    if (zoomChange != 1f || panChange != Offset.Zero) {
+                                        currentOnPanZoom(panChange, zoomChange, centroid, boxSize)
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                } else {
+                                    val change = pressed.first()
+                                    val curImg = screenToImage(change.position, sourceBitmap)
+                                    val last = prevImg
+                                    if (curImg != null && last != null) {
+                                        currentOnStrokePoint(last, curImg, change.position)
+                                        prevImg = curImg
+                                    }
+                                    change.consume()
                                 }
                             }
                         }
@@ -642,7 +766,7 @@ private fun CutoutCanvasPane(
             }
         }
 
-        // Status badge
+        // Status badge (top-start)
         if (statusBadge.isNotBlank()) {
             Box(
                 modifier = Modifier
@@ -653,6 +777,51 @@ private fun CutoutCanvasPane(
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Text(text = statusBadge, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+
+        // Quick zoom control capsule (top-end)
+        if (sourceBitmap != null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xDD0B0B0C))
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Remove,
+                    contentDescription = "縮小",
+                    tint = Color.White,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .clickable { onStepZoom(-0.5f) }
+                        .padding(2.dp),
+                )
+                Text(
+                    text = "${(zoomScale * 100).roundToInt()}%",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { onResetZoom() }
+                        .padding(horizontal = 4.dp),
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "放大",
+                    tint = Color.White,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .clickable { onStepZoom(0.5f) }
+                        .padding(2.dp),
+                )
             }
         }
 

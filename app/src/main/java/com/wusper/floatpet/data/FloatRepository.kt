@@ -4,6 +4,9 @@ import android.content.Context
 import com.wusper.floatpet.model.LogicLogEntry
 import com.wusper.floatpet.model.LogicRule
 import com.wusper.floatpet.model.LogicVariable
+import com.wusper.floatpet.model.MediaRecord
+import com.wusper.floatpet.model.MediaRecordSource
+import com.wusper.floatpet.model.MediaType
 import com.wusper.floatpet.model.PetConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +28,9 @@ class FloatRepository(private val context: Context) {
 
     private val _variables = MutableStateFlow<List<LogicVariable>>(emptyList())
     val variables: StateFlow<List<LogicVariable>> = _variables.asStateFlow()
+
+    private val _records = MutableStateFlow<List<MediaRecord>>(emptyList())
+    val records: StateFlow<List<MediaRecord>> = _records.asStateFlow()
 
     private val _darkTheme = MutableStateFlow(false)
     val darkTheme: StateFlow<Boolean> = _darkTheme.asStateFlow()
@@ -69,6 +75,19 @@ class FloatRepository(private val context: Context) {
                 }
             }
             _variables.value = varsList
+
+            val recList = mutableListOf<MediaRecord>()
+            root.optJSONArray("records")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let {
+                        val rec = MediaRecord.fromJson(it)
+                        if (rec.path.isNotBlank() && File(rec.path).exists()) {
+                            recList.add(rec)
+                        }
+                    }
+                }
+            }
+            _records.value = recList.take(MAX_RECORDS)
         } catch (_: Exception) {
         }
     }
@@ -81,6 +100,7 @@ class FloatRepository(private val context: Context) {
                 put("pets", JSONArray().apply { _pets.value.forEach { put(it.toJson()) } })
                 put("rules", JSONArray().apply { _rules.value.forEach { put(it.toJson()) } })
                 put("variables", JSONArray().apply { _variables.value.forEach { put(it.toJson()) } })
+                put("records", JSONArray().apply { _records.value.forEach { put(it.toJson()) } })
             }
             val tmp = File(context.filesDir, "wusper_float_state.json.tmp")
             tmp.writeText(root.toString(2), Charsets.UTF_8)
@@ -114,18 +134,75 @@ class FloatRepository(private val context: Context) {
         val target = _pets.value.firstOrNull { it.id == petId }
         _pets.update { it.filterNot { p -> p.id == petId } }
         saveToDisk()
-        if (target != null && target.mediaPath.startsWith(context.filesDir.absolutePath)) {
-            val stillUsed = _pets.value.any { it.mediaPath == target.mediaPath }
-            if (!stillUsed) {
-                try {
-                    File(target.mediaPath).delete()
-                } catch (_: Exception) {
-                }
-            }
+        if (target != null) {
+            deleteFileIfUnreferenced(target.mediaPath)
         }
     }
 
     fun getPet(petId: String): PetConfig? = _pets.value.firstOrNull { it.id == petId }
+
+    /**
+     * Records a media or cutout item (newest first) and automatically deletes oldest
+     * items exceeding MAX_RECORDS (100), cleaning up orphaned local files.
+     */
+    fun addMediaRecord(
+        path: String,
+        mediaType: MediaType,
+        source: MediaRecordSource,
+        title: String? = null,
+    ) {
+        if (path.isBlank()) return
+        val label = title?.takeIf { it.isNotBlank() }
+            ?: if (source == MediaRecordSource.CUTOUT) "摳圖" else mediaType.label
+        val entry = MediaRecord(
+            title = label,
+            path = path,
+            mediaType = mediaType,
+            source = source,
+        )
+        var evicted: List<MediaRecord> = emptyList()
+        _records.update { current ->
+            val deduped = current.filterNot { it.path == path }
+            val combined = listOf(entry) + deduped
+            if (combined.size > MAX_RECORDS) {
+                evicted = combined.drop(MAX_RECORDS)
+                combined.take(MAX_RECORDS)
+            } else {
+                combined
+            }
+        }
+        saveToDisk()
+        evicted.forEach { deleteFileIfUnreferenced(it.path) }
+    }
+
+    fun deleteMediaRecord(recordId: String) {
+        val target = _records.value.firstOrNull { it.id == recordId }
+        _records.update { it.filterNot { r -> r.id == recordId } }
+        saveToDisk()
+        if (target != null) {
+            deleteFileIfUnreferenced(target.path)
+        }
+    }
+
+    fun clearRecords() {
+        val old = _records.value
+        _records.value = emptyList()
+        saveToDisk()
+        old.forEach { deleteFileIfUnreferenced(it.path) }
+    }
+
+    private fun deleteFileIfUnreferenced(path: String) {
+        if (path.isBlank()) return
+        if (!path.startsWith(context.filesDir.absolutePath)) return
+        val usedByPet = _pets.value.any { it.mediaPath == path }
+        val usedByRecord = _records.value.any { it.path == path }
+        if (!usedByPet && !usedByRecord) {
+            try {
+                File(path).delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     fun upsertRule(rule: LogicRule) {
         _rules.update { list ->
@@ -176,5 +253,9 @@ class FloatRepository(private val context: Context) {
 
     fun clearLogs() {
         _logs.value = emptyList()
+    }
+
+    companion object {
+        const val MAX_RECORDS = 100
     }
 }

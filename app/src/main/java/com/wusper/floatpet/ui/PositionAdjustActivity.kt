@@ -2,7 +2,9 @@ package com.wusper.floatpet.ui
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -34,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,11 +48,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.wusper.floatpet.WusperFloatApp
 import com.wusper.floatpet.data.MediaStorageHelper
 import com.wusper.floatpet.model.PetConfig
@@ -61,13 +69,29 @@ import kotlin.math.roundToInt
 
 /**
  * Full-screen neutral gray canvas for precise drag-to-position and pinch-to-resize
- * of a desktop pet.
+ * of a desktop pet. Uses full physical screen coordinates matching PetOverlayWindow's
+ * FLAG_LAYOUT_IN_SCREEN + fitInsetsTypes = 0 + cutout mode ALWAYS so (xPx, yPx)
+ * aligns 1:1 with the live desktop across status bar, fullscreen, and IME states.
  */
 class PositionAdjustActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
 
         val petId = intent.getStringExtra(EXTRA_PET_ID) ?: run {
             finish()
@@ -125,6 +149,7 @@ private fun PositionAdjustScreen(
     var posY by remember { mutableFloatStateOf(pet.yPx.toFloat()) }
     var widthDp by remember { mutableFloatStateOf(pet.widthDp.toFloat()) }
     var heightDp by remember { mutableFloatStateOf(pet.heightDp.toFloat()) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
 
     val previewBitmap = remember(pet.mediaPath, pet.mediaType) {
         MediaStorageHelper.loadThumbnail(pet.mediaPath, pet.mediaType, maxSize = 640)?.asImageBitmap()
@@ -134,6 +159,7 @@ private fun PositionAdjustScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF7A7A7E))
+            .onSizeChanged { canvasSize = it }
             .pointerInput(Unit) {
                 detectTransformGestures { _, pan, zoom, _ ->
                     posX += pan.x
@@ -147,6 +173,12 @@ private fun PositionAdjustScreen(
                         posY -= dhPx / 2f
                         widthDp = nextW
                         heightDp = nextH
+                    }
+                    if (canvasSize.width > 0 && canvasSize.height > 0) {
+                        val wPx = widthDp * density
+                        val hPx = heightDp * density
+                        posX = posX.coerceIn(0f, (canvasSize.width - wPx).coerceAtLeast(0f))
+                        posY = posY.coerceIn(0f, (canvasSize.height - hPx).coerceAtLeast(0f))
                     }
                 }
             },
@@ -167,7 +199,7 @@ private fun PositionAdjustScreen(
             }
         }
 
-        // Pet visual preview at exact screen coordinates & size
+        // Pet visual preview at exact physical screen coordinates & size
         Box(
             modifier = Modifier
                 .offset { IntOffset(posX.roundToInt(), posY.roundToInt()) }
@@ -219,7 +251,7 @@ private fun PositionAdjustScreen(
             )
             HelpBadge(
                 title = "位置與大小調節",
-                explanation = "在灰底畫面上單指拖拽即可精確移動桌寵位置，雙指捏合即可縮放尺寸，完成後點擊確認立即生效。",
+                explanation = "畫布採用與桌面懸浮窗一致的全螢幕物理座標系，無論狀態列顯示、全螢幕遊戲或鍵盤彈出皆保持 1:1 固定位置。單指拖拽移動，雙指捏合縮放。",
             )
         }
 

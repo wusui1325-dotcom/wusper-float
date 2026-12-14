@@ -7,6 +7,7 @@ import com.wusper.floatpet.model.ConditionMatchMode
 import com.wusper.floatpet.model.ConditionType
 import com.wusper.floatpet.model.LogicCondition
 import com.wusper.floatpet.model.LogicRule
+import com.wusper.floatpet.model.MediaType
 import com.wusper.floatpet.model.PetConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,6 +27,30 @@ class LogicEngineTest {
         assertTrue(LogicEvaluator.compareValues("10", CompareOp.GTE, "10"))
         assertTrue(LogicEvaluator.compareValues("com.tencent.mm", CompareOp.CONTAINS, "tencent"))
         assertFalse(LogicEvaluator.compareValues("5", CompareOp.GT, "8"))
+    }
+
+    @Test
+    fun petConditionsEvaluateAccurately() {
+        val pet = PetConfig(
+            id = "p1",
+            name = "Cat",
+            enabled = true,
+            mediaPath = "/data/cutouts/cat_happy.png",
+            mediaType = MediaType.IMAGE,
+            touchPassthrough = true,
+            opacity = 0.75f,
+        )
+        val ctx = EvaluationContext(
+            variables = emptyMap(),
+            pets = mapOf("p1" to pet),
+        )
+
+        assertTrue(LogicEvaluator.evaluateCondition(LogicCondition(type = ConditionType.PET_ENABLED, key = "p1", value = "true"), ctx))
+        assertTrue(LogicEvaluator.evaluateCondition(LogicCondition(type = ConditionType.PET_MEDIA_TYPE, key = "p1", value = "IMAGE"), ctx))
+        assertFalse(LogicEvaluator.evaluateCondition(LogicCondition(type = ConditionType.PET_MEDIA_TYPE, key = "p1", value = "VIDEO"), ctx))
+        assertTrue(LogicEvaluator.evaluateCondition(LogicCondition(type = ConditionType.PET_PASSTHROUGH, key = "p1", value = "true"), ctx))
+        assertTrue(LogicEvaluator.evaluateCondition(LogicCondition(type = ConditionType.PET_OPACITY, key = "p1", op = CompareOp.GTE, value = "70"), ctx))
+        assertTrue(LogicEvaluator.evaluateCondition(LogicCondition(type = ConditionType.PET_MEDIA_MATCH, key = "p1", op = CompareOp.CONTAINS, value = "cat_happy"), ctx))
     }
 
     @Test

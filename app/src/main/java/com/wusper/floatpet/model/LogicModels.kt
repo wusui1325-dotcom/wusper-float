@@ -59,7 +59,7 @@ enum class TriggerType(val label: String) {
 data class LogicTrigger(
     val type: TriggerType = TriggerType.PET_TAP,
     val targetPetId: String = "",
-    val param: String = "", // package name / variable name / interval seconds
+    val param: String = "",
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("type", type.name)
@@ -81,7 +81,11 @@ data class LogicTrigger(
 
 enum class ConditionType(val label: String) {
     VARIABLE_COMPARE("變數比較"),
-    PET_ENABLED("桌寵狀態"),
+    PET_ENABLED("桌寵啟用判定"),
+    PET_MEDIA_TYPE("桌寵類型判定"),
+    PET_PASSTHROUGH("桌寵穿透判定"),
+    PET_OPACITY("桌寵透明度判定"),
+    PET_MEDIA_MATCH("桌寵媒體判定"),
     BATTERY_LEVEL("電量判斷"),
     IS_CHARGING("充電中"),
     TIME_RANGE("時間區間"),
@@ -123,7 +127,7 @@ data class LogicCondition(
     val type: ConditionType = ConditionType.VARIABLE_COMPARE,
     val key: String = "",       // variable name / petId
     val op: CompareOp = CompareOp.EQ,
-    val value: String = "",     // target value / "08:00-22:00" / package name
+    val value: String = "",     // target value / mediaPath / "08:00-22:00"
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -147,6 +151,8 @@ data class LogicCondition(
 enum class ActionType(val label: String) {
     SET_VARIABLE("設定變數"),
     TOGGLE_PET("切換桌寵開關"),
+    SWAP_PET("替換桌寵"),
+    REPLACE_PET_MEDIA("替換桌寵媒體"),
     SET_PET_OPACITY("調整透明度"),
     MOVE_PET("移動桌寵"),
     RESIZE_PET("縮放桌寵"),
@@ -165,8 +171,8 @@ data class LogicAction(
     val id: String = UUID.randomUUID().toString(),
     val type: ActionType = ActionType.SET_VARIABLE,
     val targetId: String = "",  // petId or variable name
-    val mode: String = "",      // "=", "+", "-", "*", "toggle", "on", "off", "play", "pause", "restart"
-    val value: String = "",     // numeric/string value, or "x,y" / "w,h"
+    val mode: String = "",      // "=", "+", "-", "*", "toggle", "on", "off", "keep_pos", "IMAGE"/"VIDEO"
+    val value: String = "",     // numeric/string value, replacement petId, or mediaPath
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)

@@ -24,6 +24,45 @@ enum class ResolutionPreset(val label: String, val maxDimension: Int) {
     }
 }
 
+enum class MediaRecordSource(val label: String) {
+    IMPORT("媒體"),
+    CUTOUT("摳圖");
+
+    companion object {
+        fun fromName(name: String?): MediaRecordSource =
+            entries.firstOrNull { it.name == name } ?: IMPORT
+    }
+}
+
+data class MediaRecord(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String = "媒體",
+    val path: String,
+    val mediaType: MediaType = MediaType.IMAGE,
+    val source: MediaRecordSource = MediaRecordSource.IMPORT,
+    val createdAt: Long = System.currentTimeMillis(),
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("title", title)
+        put("path", path)
+        put("mediaType", mediaType.name)
+        put("source", source.name)
+        put("createdAt", createdAt)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): MediaRecord = MediaRecord(
+            id = obj.optString("id", UUID.randomUUID().toString()),
+            title = obj.optString("title", "媒體"),
+            path = obj.optString("path", ""),
+            mediaType = MediaType.fromName(obj.optString("mediaType")),
+            source = MediaRecordSource.fromName(obj.optString("source")),
+            createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+        )
+    }
+}
+
 data class PetConfig(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "桌寵",
