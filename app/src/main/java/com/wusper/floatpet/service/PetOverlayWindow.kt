@@ -35,6 +35,7 @@ class PetOverlayWindow(
     private val context: Context,
     private val windowManager: WindowManager,
     initialConfig: PetConfig,
+    val useAccessibilityOverlay: Boolean = false,
     private val onTransformCommit: (petId: String, xPx: Int, yPx: Int, widthDp: Int, heightDp: Int) -> Unit,
     private val onTap: (petId: String) -> Unit,
     private val onDoubleTap: (petId: String) -> Unit,
@@ -74,11 +75,10 @@ class PetOverlayWindow(
     }
 
     private fun buildLayoutParams(cfg: PetConfig): WindowManager.LayoutParams {
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
+        val type = when {
+            useAccessibilityOverlay -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else -> @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
         }
         return WindowManager.LayoutParams(
             (cfg.widthDp * density).roundToInt().coerceAtLeast(64),
@@ -157,22 +157,16 @@ class PetOverlayWindow(
     }
 
     /**
-     * Keeps the floating pet visible within current screen bounds after orientation
-     * or multi-window changes without overwriting saved portrait/landscape preferences.
+     * Re-applies the exact saved physical coordinates after configuration or display
+     * changes without clamping the pet inside screen edges (allowing edge-peeking).
      */
-    fun clampToDisplayBounds(screenWidthPx: Int, screenHeightPx: Int) {
-        if (!attached || screenWidthPx <= 0 || screenHeightPx <= 0) return
-        val maxX = (screenWidthPx - layoutParams.width).coerceAtLeast(0)
-        val maxY = (screenHeightPx - layoutParams.height).coerceAtLeast(0)
-        val clampedX = config.xPx.coerceIn(0, maxX)
-        val clampedY = config.yPx.coerceIn(0, maxY)
-        if (layoutParams.x != clampedX || layoutParams.y != clampedY) {
-            layoutParams.x = clampedX
-            layoutParams.y = clampedY
-            try {
-                windowManager.updateViewLayout(container, layoutParams)
-            } catch (_: Exception) {
-            }
+    fun reapplyPosition() {
+        if (!attached) return
+        layoutParams.x = config.xPx
+        layoutParams.y = config.yPx
+        try {
+            windowManager.updateViewLayout(container, layoutParams)
+        } catch (_: Exception) {
         }
     }
 

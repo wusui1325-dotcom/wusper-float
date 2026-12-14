@@ -112,18 +112,7 @@ class PetOverlayService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val (w, h) = currentDisplaySizePx()
-        activeWindows.values.forEach { it.clampToDisplayBounds(w, h) }
-    }
-
-    private fun currentDisplaySizePx(): Pair<Int, Int> {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = windowManager.currentWindowMetrics.bounds
-            bounds.width() to bounds.height()
-        } else {
-            val dm = resources.displayMetrics
-            dm.widthPixels to dm.heightPixels
-        }
+        activeWindows.values.forEach { it.reapplyPosition() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -140,7 +129,9 @@ class PetOverlayService : Service() {
     }
 
     private fun syncWindows(pets: List<PetConfig>) {
-        if (!Settings.canDrawOverlays(this)) {
+        val a11yService = FloatAccessibilityService.instance
+        val canUseA11y = a11yService != null
+        if (!canUseA11y && !Settings.canDrawOverlays(this)) {
             activeWindows.values.forEach { it.detach() }
             activeWindows.clear()
             return
@@ -155,18 +146,20 @@ class PetOverlayService : Service() {
 
         val repo = WusperFloatApp.instance.repository
         val engine = WusperFloatApp.instance.logicEngine
-        val (dispW, dispH) = currentDisplaySizePx()
+        val targetContext: Context = a11yService ?: this
+        val targetWindowManager = a11yService?.overlayWindowManager ?: windowManager
 
         for ((id, pet) in enabledMap) {
             val existing = activeWindows[id]
-            if (existing != null) {
+            if (existing != null && existing.useAccessibilityOverlay == canUseA11y) {
                 existing.update(pet)
-                existing.clampToDisplayBounds(dispW, dispH)
             } else {
+                existing?.detach()
                 val win = PetOverlayWindow(
-                    context = this,
-                    windowManager = windowManager,
+                    context = targetContext,
+                    windowManager = targetWindowManager,
                     initialConfig = pet,
+                    useAccessibilityOverlay = canUseA11y,
                     onTransformCommit = { pid, x, y, wDp, hDp ->
                         repo.updatePet(pid) {
                             it.copy(xPx = x, yPx = y, widthDp = wDp, heightDp = hDp)
@@ -177,7 +170,6 @@ class PetOverlayService : Service() {
                     onLongPress = { pid -> engine.onTrigger(TriggerType.PET_LONG_PRESS, petId = pid) },
                 )
                 win.attach()
-                win.clampToDisplayBounds(dispW, dispH)
                 activeWindows[id] = win
             }
         }

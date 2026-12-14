@@ -119,6 +119,7 @@ fun CutoutStudioScreen(
     val p = LocalWusperPalette.current
 
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var sourceImagePath by remember { mutableStateOf<String?>(null) }
     var maskData by remember { mutableStateOf<FloatArray?>(null) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
@@ -160,7 +161,8 @@ fun CutoutStudioScreen(
         }
     }
 
-    fun loadBitmapForEditing(bmp: Bitmap) {
+    fun loadBitmapForEditing(bmp: Bitmap, originalPath: String?) {
+        sourceImagePath = originalPath
         undoStack.clear()
         redoStack.clear()
         zoomScale = 1f
@@ -178,7 +180,7 @@ fun CutoutStudioScreen(
             val bmp = withContext(Dispatchers.IO) {
                 MediaStorageHelper.decodeBitmapForResolution(targetPet.mediaPath, ResolutionPreset.P1080)
             }
-            if (bmp != null) loadBitmapForEditing(bmp)
+            if (bmp != null) loadBitmapForEditing(bmp, targetPet.mediaPath)
         }
     }
 
@@ -188,7 +190,7 @@ fun CutoutStudioScreen(
             val bmp = withContext(Dispatchers.IO) {
                 MediaStorageHelper.decodeBitmapForResolution(initialImagePath, ResolutionPreset.P1080)
             }
-            if (bmp != null) loadBitmapForEditing(bmp)
+            if (bmp != null) loadBitmapForEditing(bmp, initialImagePath)
             onClearInitialPath()
         }
     }
@@ -209,7 +211,7 @@ fun CutoutStudioScreen(
                     val bmp = withContext(Dispatchers.IO) {
                         MediaStorageHelper.decodeBitmapForResolution(imported.localPath, ResolutionPreset.P1080)
                     }
-                    if (bmp != null) loadBitmapForEditing(bmp)
+                    if (bmp != null) loadBitmapForEditing(bmp, imported.localPath)
                 }
             }
         }
@@ -238,13 +240,23 @@ fun CutoutStudioScreen(
             isProcessing = true
             scope.launch {
                 val finalPng = withContext(Dispatchers.Default) {
-                    CutoutProcessor.composeOutput(
-                        source = src,
+                    val origPath = sourceImagePath
+                    val fullOrig = if (!origPath.isNullOrBlank()) {
+                        MediaStorageHelper.decodeBitmapForResolution(origPath, ResolutionPreset.ORIGINAL)
+                    } else null
+                    val targetBmp = fullOrig ?: src
+                    val composed = CutoutProcessor.composeOutputAtResolution(
+                        original = targetBmp,
                         rawMask = mask,
+                        maskWidth = src.width,
+                        maskHeight = src.height,
                         featherRadius = featherRadius,
                         edgeThreshold = edgeThreshold,
-                        showRedOverlay = false,
                     )
+                    if (fullOrig != null && fullOrig !== src && fullOrig !== composed) {
+                        fullOrig.recycle()
+                    }
+                    composed
                 }
                 val savedPath = MediaStorageHelper.saveCutoutBitmap(context, finalPng)
                 isProcessing = false
@@ -285,13 +297,23 @@ fun CutoutStudioScreen(
             isProcessing = true
             scope.launch {
                 val finalPng = withContext(Dispatchers.Default) {
-                    CutoutProcessor.composeOutput(
-                        source = src,
+                    val origPath = sourceImagePath
+                    val fullOrig = if (!origPath.isNullOrBlank()) {
+                        MediaStorageHelper.decodeBitmapForResolution(origPath, ResolutionPreset.ORIGINAL)
+                    } else null
+                    val targetBmp = fullOrig ?: src
+                    val composed = CutoutProcessor.composeOutputAtResolution(
+                        original = targetBmp,
                         rawMask = mask,
+                        maskWidth = src.width,
+                        maskHeight = src.height,
                         featherRadius = featherRadius,
                         edgeThreshold = edgeThreshold,
-                        showRedOverlay = false,
                     )
+                    if (fullOrig != null && fullOrig !== src && fullOrig !== composed) {
+                        fullOrig.recycle()
+                    }
+                    composed
                 }
                 val savedPath = MediaStorageHelper.saveCutoutBitmap(context, finalPng)
                 if (savedPath != null) {

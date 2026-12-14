@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.1)'
+        description: 'Release tag (e.g. v1.0.2)'
         required: true
-        default: 'v1.0.1'
+        default: 'v1.0.2'
       version_code:
         description: 'Android versionCode'
         required: true
-        default: '10001'
+        default: '10002'
   push:
     tags:
       - 'v*'
@@ -100,12 +100,10 @@ jobs:
             ## Wusper Float ${{ env.TAG }}
 
             ### 更新重點
-            - **儲存至裝置相簿**：新增摳圖結果儲存至裝置相簿（`Pictures/WusperFloat`）與桌寵媒體儲存至裝置（圖片 / 影片）功能
-            - **媒體與摳圖記錄（上限 100 張）**：新增「記錄」分頁，自動保存每次匯入的媒體與完成的摳圖，超過 100 張自動刪除最舊項目與未使用檔案，支援一鍵建立桌寵、套用至桌寵、進入摳圖與存至裝置
-            - **邏輯工具升級**：新增多項「桌寵判定」（啟用、類型、觸控穿透、透明度、媒體比對）與「替換桌寵 / 替換桌寵媒體」動作
-            - **修復觸控穿透變淡問題**：調整懸浮視窗 `RGBA_8888`、視窗透明層與硬體加速渲染，避免開啟 `FLAG_NOT_TOUCHABLE` 時畫面變暗或變淡
-            - **修復摳圖縮放功能**：重寫畫布手勢狀態綁定，支援任意模式下流暢雙指縮放平移與快捷縮放按鈕
-            - **修復跨場景桌寵位置漂移**：懸浮窗與全螢幕調位畫布統一對齊實體全螢幕座標系（`FLAG_LAYOUT_IN_SCREEN` + `fitInsetsTypes = 0` + 瀏海區全螢幕對齊），並於旋轉或視窗變化時自動校正邊界
+            - **解除調節位置超出螢幕範圍限制**：移除全螢幕位置調節畫布與懸浮視窗同步時的螢幕邊界強制裁切，支援將桌寵自由放置於螢幕邊緣之外（如側邊探頭或去除圖片透明留白）
+            - 保留全螢幕實體座標系（`FLAG_LAYOUT_IN_SCREEN` + `FLAG_LAYOUT_NO_LIMITS` + `fitInsetsTypes = 0`），跨場景維持精準固定位置
+            - **最高原生解析度儲存**：匯出摳圖與儲存桌寵媒體皆以最高原始原生解析度輸出（摳圖自動於原圖尺寸無損合成透明 PNG，媒體檔案原檔直存不壓縮）
+            - **徹底解決 Android 12+ 觸控穿透變透明問題**：開啟「無障礙服務」後自動升級為系統信任層級 `TYPE_ACCESSIBILITY_OVERLAY`，完全繞過 Android 12+ 對一般懸浮窗 `FLAG_NOT_TOUCHABLE` 的 80% 透明度限制，維持 100% 真實不透明顯示
             - 包含正式簽名 APK 與 Android App Bundle (.aab)
           files: |
             ${{ env.APK_OUT }}

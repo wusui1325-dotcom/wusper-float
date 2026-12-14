@@ -656,7 +656,7 @@ private fun PetDetailPane(
                 title = "觸控穿透",
                 checked = pet.touchPassthrough,
                 onCheckedChange = { pass -> updateAndSync { it.copy(touchPassthrough = pass) } },
-                helpText = "開啟後所有點擊都會穿透桌寵直接操作底層應用，桌寵不再攔截觸控。",
+                helpText = "開啟後所有點擊都會穿透桌寵直接操作底層應用。若 Android 12+ 系統因防遮擋策略使一般懸浮窗變淡，請於「權限」頁開啟無障礙服務，系統將自動升級為免變淡的無障礙懸浮層。",
             )
             HorizontalDivider(color = p.line, modifier = Modifier.padding(vertical = 4.dp))
             MonoSwitchRow(

@@ -302,4 +302,51 @@ object CutoutProcessor {
 
         return out
     }
+
+    /**
+     * Composites the final cutout onto a full native-resolution bitmap by bilinearly
+     * upscaling the edited confidence mask and scaling the feather radius proportionally.
+     */
+    fun composeOutputAtResolution(
+        original: Bitmap,
+        rawMask: FloatArray,
+        maskWidth: Int,
+        maskHeight: Int,
+        featherRadius: Int,
+        edgeThreshold: Float,
+    ): Bitmap {
+        val dstW = original.width
+        val dstH = original.height
+        if (dstW == maskWidth && dstH == maskHeight && rawMask.size == dstW * dstH) {
+            return composeOutput(original, rawMask, featherRadius, edgeThreshold, showRedOverlay = false)
+        }
+        val upscaledMask = FloatArray(dstW * dstH)
+        val scaleX = (maskWidth - 1).coerceAtLeast(1).toFloat() / (dstW - 1).coerceAtLeast(1).toFloat()
+        val scaleY = (maskHeight - 1).coerceAtLeast(1).toFloat() / (dstH - 1).coerceAtLeast(1).toFloat()
+        for (y in 0 until dstH) {
+            val sy = y * scaleY
+            val y0 = sy.toInt().coerceIn(0, maskHeight - 1)
+            val y1 = (y0 + 1).coerceAtMost(maskHeight - 1)
+            val fy = sy - y0
+            val row0 = y0 * maskWidth
+            val row1 = y1 * maskWidth
+            val dstRow = y * dstW
+            for (x in 0 until dstW) {
+                val sx = x * scaleX
+                val x0 = sx.toInt().coerceIn(0, maskWidth - 1)
+                val x1 = (x0 + 1).coerceAtMost(maskWidth - 1)
+                val fx = sx - x0
+                val v00 = rawMask[row0 + x0]
+                val v10 = rawMask[row0 + x1]
+                val v01 = rawMask[row1 + x0]
+                val v11 = rawMask[row1 + x1]
+                val top = v00 + (v10 - v00) * fx
+                val bot = v01 + (v11 - v01) * fx
+                upscaledMask[dstRow + x] = top + (bot - top) * fy
+            }
+        }
+        val radiusScale = max(dstW.toFloat() / max(1, maskWidth), dstH.toFloat() / max(1, maskHeight))
+        val scaledFeather = if (featherRadius > 0) (featherRadius * radiusScale).toInt().coerceIn(1, 60) else 0
+        return composeOutput(original, upscaledMask, scaledFeather, edgeThreshold, showRedOverlay = false)
+    }
 }
