@@ -572,7 +572,7 @@ private fun CutoutCanvasPane(
                                 if (startImg != null) {
                                     onStrokeStart()
                                     onStrokePoint(startImg, startImg, down.position)
-                                    var prevImg = startImg
+                                    var prevImg: Offset = startImg
                                     while (true) {
                                         val event = awaitPointerEvent()
                                         val change = event.changes.firstOrNull() ?: break
